@@ -1586,6 +1586,24 @@ no userspace trace — leaves every recurrence a shrug.
 
 ---
 
+## DR-058: Per-object inflation flood-guard caps the radar footprint at a physical obstacle size, not the grid half-extent (Issue #824)
+
+**Question:** A radar-confirmed object inflates the occupancy grid using its back-projected `estimated_radius_m`, clamped only to the grid half-extent (`half_extent_cells_`). A degenerate radius (measured ~46 m, from a camera bbox×range back-projection on a radar-confirmed track) inflated ONE object to ~1686 cells — ~67% of the flight plane — saturating the `max_static_cells=800` cap and sealing the grid (scenario-18 mission stall; a full A* agreed no path, `shadow_astar_pts=0`). Where should the footprint be bounded, and by how much?
+
+**Context / why it matters:** the existing half-extent clamp (Issue #792) is a *hang*-guard — it keeps `ceil(radius/res)` in `int` range so the O(N²) disk loop can't run unbounded — NOT a *flood*-guard. It still lets a single object cover the whole grid. This is the perception→planner inverse of the asymmetric-cost rule: a too-*small* footprint under-reports a real obstacle (dangerous — collision), a too-*large* one over-reports (a ghost seals the grid — mission stall, recoverable). So the guard must bias toward false-accept (keep the obstacle) while still bounding a *degenerate* radius.
+
+**Decision — an opt-in `max_obstacle_inflation_radius_m`**
+
+The default is 0. A single radar track can represent an entire large obstacle, and the reactive avoider uses its centroid. The planner therefore preserves the full detected radius up to the grid half-extent. A positive cap is available for an environment with a validated maximum obstacle radius. The half-extent bound still keeps inflated cell counts within the grid.
+
+**Permanent instrumentation** (not throwaway): `total_radius_clamped()` counter, surfaced as `radius_clamped=` in the periodic `[Grid]` line, plus per-object `est_radius=`/`radar_updates=` in the `[Grid]` DEBUG line — so a flood is instantly diagnosable and this bug class cannot silently recur. Also fixed a mislabelled `dynamic=` field in the `[D*Lite] No path` log (PR #822 printed the dynamic count under `occupied=` and `dynamic − static` under `dynamic=`).
+
+**Revisit when:** the UKF can distinguish a degenerate size estimate from the observed size of a large obstacle.
+
+**Date:** 2026-07-13 (Issue #824, Fix A)
+
+---
+
 ## DR-059: Gate occupancy-grid velocity prediction using UKF covariance (Issue #826)
 
 **Question:** On the Cosys-AirSim LiDAR scenario, the fusion engine emitted **spurious velocities** for jittery / re-associated LiDAR clusters on a *static* scene (~90% of accepted objects carried > 0.5 m/s). Those velocities drove the planner's velocity-based prediction inflation (Issue #256) — each a 2 s swath — flooding the occupancy grid (`dynamic=8013`, `static`-cap saturated, **932 no-path** ticks) and sealing it; the drone couldn't complete the loop. Where should the noise be killed, and using what signal?
