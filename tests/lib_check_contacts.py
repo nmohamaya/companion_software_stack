@@ -40,8 +40,7 @@ Exit codes:
     0  — no drone-vs-obstacle contacts detected (PASS)
     1  — at least one drone-vs-obstacle contact detected (FAIL)
     2  — input file missing / unreadable (treated as FAIL by the runner)
-    3  — log empty but --expect-nonempty set: contact topic not publishing
-         (Contact plugin / sensors missing or broken) — fail-closed (Issue #791)
+    3  — no usable contact evidence for the selected drone in strict mode
 
 Usage:
     python3 tests/lib_check_contacts.py <gz_contacts_log> \\
@@ -49,8 +48,7 @@ Usage:
         [--allowlist ground_plane,landing_pad] \\
         [--max-events 5]
 
-    Returns exit code 0 (PASS) or 1 (FAIL).  On FAIL, prints one line
-    per detected drone-vs-obstacle contact pair (deduplicated) to stdout.
+    On collision, prints a deduplicated list of drone-vs-obstacle pairs.
 
 Design notes:
     `gz topic -e -t ...` emits protobuf text format with each message
@@ -91,28 +89,28 @@ def is_allowlisted(name: str, allowlist: list[str]) -> bool:
 
 def parse_contacts(
     log_path: Path, drone_pattern: str, allowlist: list[str]
-) -> list[tuple[str, str]]:
+) -> tuple[list[tuple[str, str]], bool]:
     """Parse a gz-topic text-format contacts log.
 
     Returns the deduplicated list of (drone_collision_name, obstacle_
     collision_name) pairs where one collider matches `drone_pattern` and
-    the other does NOT match any allowlist token.
+    the other does NOT match any allowlist token, plus whether any complete
+    contact pair tied to the selected drone was observed.
 
-    The parser is line-oriented and uses a small state machine.  We don't
-    care about exact protobuf nesting (the format is regular enough that
-    a regex-based approach over collision1/collision2 blocks is
-    sufficient and avoids a heavy dependency).
+    The parser tracks brace depth within each contact. Gazebo includes nested
+    header and wrench blocks alongside the two collision fields.
     """
     events: set[tuple[str, str]] = set()
+    saw_drone_contact = False
 
-    in_contact = False
+    depth = 0
     current_collision_block: str | None = None  # "collision1" or "collision2" or None
     name1: str | None = None
     name2: str | None = None
 
     with log_path.open("r", errors="replace") as fh:
         for raw_line in fh:
-            line = raw_line.rstrip("\n")
+            line = raw_line.strip()
 
             # gz-topic text format separates protobuf messages with `---`.
             # Reset state at message boundaries — defensive against a
@@ -120,66 +118,56 @@ def parse_contacts(
             # SIGKILLed mid-write) that would otherwise carry stale
             # collision names into the next message and produce phantom
             # contact events.
-            if line.strip() == "---":
-                in_contact = False
-                current_collision_block = None
-                name1 = None
-                name2 = None
+            if line == "---":
+                depth = 0
                 continue
 
             if _CONTACT_OPEN_RE.match(line):
-                in_contact = True
+                depth = 1
                 name1 = None
                 name2 = None
                 current_collision_block = None
                 continue
 
-            if not in_contact:
+            if depth == 0:
                 continue
 
-            m = _COLLISION_OPEN_RE.match(line)
-            if m:
-                current_collision_block = m.group(1)
+            if line.endswith("{"):
+                if depth == 1:
+                    collision = _COLLISION_OPEN_RE.match(line)
+                    current_collision_block = collision.group(1) if collision else None
+                depth += 1
                 continue
 
-            # Closing brace at any depth — when we see a top-level `}` that
-            # closes the contact block, evaluate the pair.  We can't track
-            # exact depth from text format alone, but the structure is
-            # regular enough that a plain `}` after we have both names is
-            # the contact-block close.
-            if line.strip() == "}":
-                if current_collision_block:
+            if line == "}":
+                depth -= 1
+                if depth == 1:
                     current_collision_block = None
+                if depth != 0 or not name1 or not name2:
                     continue
-                if name1 and name2:
-                    drone_name, other_name = _classify_pair(
-                        name1, name2, drone_pattern, allowlist
-                    )
-                    if drone_name and other_name:
+                drone_name, other_name = _classify_pair(name1, name2, drone_pattern)
+                if drone_name and other_name:
+                    saw_drone_contact = True
+                    if not is_allowlisted(other_name, allowlist):
                         events.add((drone_name, other_name))
-                in_contact = False
                 continue
 
-            mname = _NAME_RE.match(line)
-            if mname and current_collision_block:
-                name_value = mname.group(1)
-                if current_collision_block == "collision1":
-                    name1 = name_value
-                elif current_collision_block == "collision2":
-                    name2 = name_value
-                continue
+            if depth == 2 and current_collision_block:
+                name = _NAME_RE.match(line)
+                if name:
+                    if current_collision_block == "collision1":
+                        name1 = name.group(1)
+                    else:
+                        name2 = name.group(1)
 
-            # Other fields inside contact (position, normal, etc.) — ignore.
-
-    return sorted(events)
+    return sorted(events), saw_drone_contact
 
 
 def _classify_pair(
-    a: str, b: str, drone_pattern: str, allowlist: list[str]
+    a: str, b: str, drone_pattern: str
 ) -> tuple[str | None, str | None]:
     """Return (drone_collision_name, obstacle_collision_name) iff exactly
-    one of `a`/`b` matches the drone pattern AND the other is not allow-
-    listed.  Otherwise return ``(None, None)``."""
+    one of `a`/`b` matches the drone pattern."""
     a_drone = drone_pattern in a
     b_drone = drone_pattern in b
     if a_drone == b_drone:
@@ -188,8 +176,6 @@ def _classify_pair(
         return (None, None)
     drone_name = a if a_drone else b
     other_name = b if a_drone else a
-    if is_allowlisted(other_name, allowlist):
-        return (None, None)
     return (drone_name, other_name)
 
 
@@ -240,7 +226,7 @@ def main() -> int:
         "--expect-nonempty",
         action="store_true",
         help=(
-            "Fail-closed (Issue #791): treat an EMPTY contacts log as a failure "
+            "Fail closed: require a complete contact pair for the selected drone "
             "(exit 3) instead of PASS.  Use when the world has contact sensors "
             "(test_world.sdf) so a real flight ALWAYS logs ground contacts at "
             "takeoff/landing — an empty log then means the Contact plugin / "
@@ -286,7 +272,19 @@ def main() -> int:
 
     allowlist = [tok.strip() for tok in args.allowlist.split(",") if tok.strip()]
 
-    events = parse_contacts(args.log_path, args.drone_pattern, allowlist)
+    try:
+        events, saw_drone_contact = parse_contacts(args.log_path, args.drone_pattern, allowlist)
+    except OSError as exc:
+        print(f"[contact-sensor] FAIL: cannot read contacts: {exc}", file=sys.stderr)
+        return 2
+
+    if args.expect_nonempty and not saw_drone_contact:
+        print(
+            f"[contact-sensor] FAIL: no complete contact pair for the selected drone "
+            f"'{args.drone_pattern}' in {args.log_path} (insufficient evidence).",
+            file=sys.stderr,
+        )
+        return 3
 
     if not events:
         print(

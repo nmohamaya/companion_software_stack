@@ -1935,6 +1935,20 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-09 — Unusable contact capture produced a clean verdict
+
+Scenario 02 verdict calibration reproduced a pass for nonempty capture files
+containing unrelated, malformed or truncated data. The strict check now
+requires a complete collision pair involving the selected drone. Allowlisted
+ground contact supplies liveness evidence without counting as a collision.
+Captured obstacle contact still fails. The scenario runner reports missing
+evidence separately and lets dry-run validation proceed without runtime binaries.
+
+The December 9 isolated SITL run exposed a second parser error. The contact
+stream includes a nested timestamp header ahead of the collision names and
+wrench blocks after them. The parser now tracks brace depth and evaluates
+each pair when its enclosing contact block closes.
+
 ---
 
 ### Fix #791 — Gazebo scenarios couldn't detect obstacle collisions → false PASS (Issue #791)

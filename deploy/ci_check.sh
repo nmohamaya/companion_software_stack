@@ -114,7 +114,10 @@ case "${1:-}" in
             || echo "::warning::cppcheck reported findings"
         ;;
     AUDIT) advisory bash deploy/safety_audit.sh ;;
-    PYTHON) "$python" -m pytest tests/test_orchestrator/ -v --tb=short ;;
+    PYTHON)
+        "$python" -m pytest tests/test_orchestrator/ tests/test_lib_check_contacts.py \
+            tests/test_lib_check_proximity.py -v --tb=short
+        ;;
     PR_SIZE|BOUNDARIES)
         check_base
         bash deploy/ci_pr_check.sh "$1" "$base" "${CI_HEAD_BRANCH:-$(git branch --show-current)}"
