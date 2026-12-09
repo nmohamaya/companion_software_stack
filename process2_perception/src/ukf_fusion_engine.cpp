@@ -752,20 +752,16 @@ Eigen::Vector3f UKFFusionEngine::body_to_world(const Eigen::Vector3f& body) cons
             drone_east_ + body.x() * sin_y + body.y() * cos_y, drone_up_ - body.z()};
 }
 
-// Issue #826 — emit a track's velocity only when the UKF is confident about it.
-// A jittery / re-associated track (e.g. an unstable LiDAR cluster on a static
-// scene) keeps a high velocity covariance; its spurious velocity would otherwise
-// drive the planner's speculative prediction inflation and seal the grid. Zeroing
-// it at the source is the root fix (no downstream backstop). Fail-safe: a real
-// moving obstacle's velocity converges well below the threshold and is retained.
-Eigen::Vector3f UKFFusionEngine::gated_velocity(const ObjectUKF& ukf) {
+// Issue #826: high covariance suppresses speculative grid inflation. Preserve
+// the estimate for reactive avoidance, which can act on measured closing speed.
+bool UKFFusionEngine::velocity_reliable(const ObjectUKF& ukf) {
     ++velocity_considered_count_;
     const float max_vel_var = ukf.velocity_covariance().diagonal().maxCoeff();
     if (!radar_cfg_.velocity_reliable(max_vel_var)) {
         ++velocity_gated_count_;
-        return Eigen::Vector3f::Zero();
+        return false;
     }
-    return ukf.velocity();
+    return true;
 }
 
 // ── Issue #799 Phase A — radar-orphan M-of-N confirmation (PR #814 review) ──
@@ -1489,7 +1485,8 @@ FusedObjectList UKFFusionEngine::fuse(const TrackedObjectList& tracked) {
         fused.class_id            = trk.class_id;
         fused.confidence          = trk.confidence;
         fused.position_3d         = ukf.position();
-        fused.velocity_3d         = gated_velocity(ukf);
+        fused.velocity_3d         = ukf.velocity();
+        fused.velocity_reliable   = velocity_reliable(ukf);
         fused.heading             = 0.0f;
         fused.has_camera          = true;
         fused.has_radar           = matched_radar || radar_init_used;
@@ -1559,7 +1556,8 @@ FusedObjectList UKFFusionEngine::fuse(const TrackedObjectList& tracked) {
                 fused.class_id            = ObjectClass::UNKNOWN;
                 fused.confidence          = 0.8f;  // radar re-association confidence
                 fused.position_3d         = ukf.position();
-                fused.velocity_3d         = gated_velocity(ukf);
+                fused.velocity_3d         = ukf.velocity();
+                fused.velocity_reliable   = velocity_reliable(ukf);
                 fused.heading             = 0.0f;
                 fused.has_camera          = false;
                 fused.has_radar           = true;
@@ -1689,7 +1687,8 @@ FusedObjectList UKFFusionEngine::fuse(const TrackedObjectList& tracked) {
             fused.class_id            = ObjectClass::UNKNOWN;
             fused.confidence          = rdet.confidence;
             fused.position_3d         = ukf.position();
-            fused.velocity_3d         = gated_velocity(ukf);
+            fused.velocity_3d         = ukf.velocity();
+            fused.velocity_reliable   = velocity_reliable(ukf);
             fused.heading             = 0.0f;
             fused.has_camera          = false;
             fused.has_radar           = true;

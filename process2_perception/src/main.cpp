@@ -728,6 +728,9 @@ static void fusion_thread(drone::TripleBuffer<TrackedObjectList>&               
                 dst.heading            = src.heading;
                 dst.has_camera         = src.has_camera;
                 dst.has_radar          = src.has_radar;
+                dst.velocity_quality   = src.velocity_reliable
+                                             ? drone::ipc::ObstacleVelocityQuality::RELIABLE
+                                             : drone::ipc::ObstacleVelocityQuality::UNCERTAIN;
                 dst.estimated_radius_m = src.estimated_radius_m;
                 dst.estimated_height_m = src.estimated_height_m;
                 dst.radar_update_count = src.radar_update_count;

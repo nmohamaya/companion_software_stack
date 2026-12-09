@@ -1586,17 +1586,13 @@ no userspace trace — leaves every recurrence a shrug.
 
 ---
 
-## DR-059: Gate the emitted object velocity on the UKF's own velocity covariance (Issue #826)
+## DR-059: Gate occupancy-grid velocity prediction using UKF covariance (Issue #826)
 
 **Question:** On the Cosys-AirSim LiDAR scenario, the fusion engine emitted **spurious velocities** for jittery / re-associated LiDAR clusters on a *static* scene (~90% of accepted objects carried > 0.5 m/s). Those velocities drove the planner's velocity-based prediction inflation (Issue #256) — each a 2 s swath — flooding the occupancy grid (`dynamic=8013`, `static`-cap saturated, **932 no-path** ticks) and sealing it; the drone couldn't complete the loop. Where should the noise be killed, and using what signal?
 
-**Context / why it matters:** the flood is *velocity*-driven, and the velocity is *unreliable at the source* (a static cluster isn't really moving; the velocity is LiDAR-association jitter). Two candidate fix sites: (a) a **grid-side backstop** (cap speculative prediction cells / dynamic cells), or (b) the **fusion source** (stop emitting the bad velocity). The user's decisive point: a backstop would *cap and mask* the flood, so we could no longer tell whether the root fix worked — the telemetry would be clamped either way. Fixing the source keeps `predictions`/`dynamic` as an honest measure. Critically, the *grid could not* gate cleanly: `DetectedObject` carries a raw `velocity` but no reliability signal. The UKF, however, *does* know — its state covariance `P` has a velocity block.
+**Decision.** Fusion publishes the raw velocity and its quality on the detection. The occupancy grid skips speculative inflation when the maximum variance in the UKF velocity block exceeds the configured threshold. It still marks the observed footprint. Reactive avoidance continues to use measured closing speed even when the lateral velocity is uncertain.
 
-**Decision — gate the emitted velocity on `P`'s velocity block:**
-
-1. **Add `ObjectUKF::velocity_covariance()` = `P_.block<3,3>(3,3)`** (state = `[x,y,z,vx,vy,vz]`). At each of the three fusion emit sites, route the velocity through `gated_velocity()`: if `max diagonal of velocity_covariance > velocity_reliability_max_cov`, emit **zero** velocity instead of the raw estimate.
-2. **`P` is initialised to `50·I`**, so a fresh / poorly-observed track (cov = 50) is *always* gated until it converges. A genuinely moving, well-tracked obstacle converges well below the `2.0 (m/s)²` default and predicts normally. This is the load-bearing property: the gate keys off *observation-driven convergence*, not a heuristic about the sensor.
-3. **Config-clamped, fail-safe.** `velocity_reliability_max_cov` (default 2.0, `0` disables) is `>= 0`. Bias: **drop an unreliable velocity** (a stationary/over-cautious obstacle is cheap; a phantom 2 s prediction swath sealing the grid is not). Zeroing velocity is *more* correct than propagating noise for every consumer, not just the grid.
+A new track starts with a velocity covariance of 50·I. At the default threshold of 2.0 (m/s)² its prediction becomes eligible as the covariance converges. A threshold of 0 disables the grid gate.
 
 **Arguments considered:**
 - *Grid-side backstop only (cap prediction/dynamic cells)* — resolves the seal but **masks** whether the perception noise is actually fixed, and treats the symptom. Rejected as the primary fix per the observability-first argument; a cap can still be added later as defence-in-depth, but only once the source is measured clean.
@@ -1605,7 +1601,7 @@ no userspace trace — leaves every recurrence a shrug.
 
 **Scope / boundary (honest):** this fixes **Driver 2** (spurious-velocity prediction inflation — the dominant contributor). **Driver 1** (CosysRadar/LiDAR *over-clustering*: 268–463 clusters → ~53 objects vs 9 real) is a separate root, deferred until Driver-2 telemetry is measured — with **no backstop**, the next Cosys run's `predictions`/`dynamic` will show exactly how much of the flood Driver 2 accounted for and whether clustering must also be tightened.
 
-**Permanent instrumentation:** `[VelGate] gated=… emitted=…` (~10 s cadence, alongside the #816 `[GroundGate]` canary) so a scenario run records how many spurious velocities were zeroed — the canary that keeps this from silently regressing.
+**Permanent instrumentation:** `[VelGate] gated=… considered=…` counts estimates gated for grid prediction and all estimates evaluated.
 
 **Revisit when:** Driver-2 telemetry is in — if the flood persists, tighten CosysRadar clustering (Driver 1); if real moving-obstacle scenarios (e.g. dynamic Cosys) show *under*-prediction, raise `velocity_reliability_max_cov` or add a converged-velocity fast-path.
 

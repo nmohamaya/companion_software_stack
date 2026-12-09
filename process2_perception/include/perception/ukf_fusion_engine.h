@@ -94,16 +94,8 @@ struct RadarNoiseConfig {
     // false-accept (keep the obstacle).  Clamped [0, 0.35] at config load.
     float attitude_uncertainty_rad = 0.02f;
 
-    // Issue #826 — velocity-reliability gate. A fused object's velocity is emitted
-    // only if the UKF is confident about it: max diagonal of the velocity covariance
-    // block ≤ this threshold ((m/s)²). An immature or jittery track (e.g. a re-
-    // associated LiDAR cluster on a static scene) keeps a high velocity covariance,
-    // so its spurious velocity is zeroed instead of driving the planner's speculative
-    // prediction inflation (which floods and seals the grid — Cosys scenario 30).
-    // P is initialised to 50·I, so a fresh track (cov=50) is always gated until it
-    // converges. 0 = disabled (emit raw velocity, legacy). Real moving obstacles
-    // converge well below this and predict normally. Bias: drop unreliable velocity
-    // (over-caution is cheap; a phantom prediction swath sealing the grid is not).
+    // Issue #826: the occupancy grid skips prediction when the largest UKF
+    // velocity variance exceeds this threshold in (m/s)². Zero disables the gate.
     float velocity_reliability_max_cov = 2.0f;
 
     /// Apply sign convention to raw azimuth. Inlined for hot-path use.
@@ -333,12 +325,7 @@ public:
         return max_attitude_correction_mm_.load(std::memory_order_relaxed);
     }
 
-    /// Issue #826 — velocity-reliability gate telemetry. `gated` = velocities
-    /// zeroed as unreliable; `considered` = total velocities evaluated by the
-    /// gate (so `gated` ⊆ `considered`, NOT a disjoint count). A persistently
-    /// high gated/considered fraction on a static scene means the fix is doing
-    /// its job (killing the spurious LiDAR-cluster velocities that drove
-    /// prediction inflation).
+    /// Count velocity estimates excluded from grid prediction and all estimates evaluated.
     [[nodiscard]] uint64_t velocity_gated_count() const noexcept { return velocity_gated_count_; }
     [[nodiscard]] uint64_t velocity_considered_count() const noexcept {
         return velocity_considered_count_;
@@ -372,17 +359,11 @@ private:
     float drone_yaw_{0.0f};  // derived from the quaternion (yaw-only consumers)
     bool  has_pose_{false};
 
-    // Issue #826 — velocity-reliability gate telemetry. fuse() runs on the single
-    // fusion thread, so plain counters (no atomics). Surfaced periodically so the
-    // scenario run-report can confirm how many spurious velocities were zeroed.
-    uint64_t velocity_gated_count_{0};       // velocities zeroed as unreliable
-    uint64_t velocity_considered_count_{0};  // total velocities considered
+    // Accessed on the fusion thread.
+    uint64_t velocity_gated_count_{0};
+    uint64_t velocity_considered_count_{0};
 
-    /// Issue #826 — the fused object's velocity, zeroed when the UKF's velocity
-    /// covariance says the estimate is unreliable (immature / jittery track). This
-    /// is the root fix for the Cosys LiDAR-cluster prediction-inflation flood:
-    /// stop noisy velocities at the source so they never reach the planner grid.
-    [[nodiscard]] Eigen::Vector3f gated_velocity(const ObjectUKF& ukf);
+    [[nodiscard]] bool velocity_reliable(const ObjectUKF& ukf);
     // Issue #816 — full body→world orientation.  Stored as a quaternion so the
     // ground gate can compute a return's true world altitude under any attitude
     // (not just yaw).  Identity until the first pose arrives.
