@@ -395,6 +395,13 @@ When `ZENOH_CONFIG_PATH` is set, it's compiled in as `ZENOH_CONFIG_PATH="/path/t
 
 ## Perception (Process 2)
 
+### 2026-12-09 — Perception drain deadline regression
+
+A sleeping feeder in the test could be descheduled while the receiver polled
+the buffer. The fixture could exit through the empty-buffer branch even when
+the deadline was correct. Tracker and fusion now share a clock-backed deadline
+that the test exercises with a mock clock and data at the expiry boundary.
+
 ---
 
 ### Fix #4 — Uninitialized `total_cost` in HungarianSolver::Result
