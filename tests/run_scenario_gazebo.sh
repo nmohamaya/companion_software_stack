@@ -245,21 +245,24 @@ check() {
 check_prerequisites() {
     local ok=true
     PX4_BIN="${PX4_DIR}/build/px4_sitl_default/bin/px4"
-    if [[ ! -x "$PX4_BIN" ]]; then
-        echo -e "${RED}ERROR: PX4 SITL binary not found at ${PX4_BIN}${NC}"
-        echo -e "${RED}       Build PX4: cd ${PX4_DIR} && make px4_sitl_default${NC}"
-        ok=false
-    fi
-    if ! command -v gz &>/dev/null; then
-        echo -e "${RED}ERROR: 'gz' command not found — install Gazebo Harmonic${NC}"
-        ok=false
+    # Dry runs merge and validate inputs without starting the stack.
+    if [[ "$DRY_RUN" == "false" ]]; then
+        if [[ ! -x "$PX4_BIN" ]]; then
+            echo -e "${RED}ERROR: PX4 SITL binary not found at ${PX4_BIN}${NC}"
+            echo -e "${RED}       Build PX4: cd ${PX4_DIR} && make px4_sitl_default${NC}"
+            ok=false
+        fi
+        if ! command -v gz &>/dev/null; then
+            echo -e "${RED}ERROR: 'gz' command not found — install Gazebo Harmonic${NC}"
+            ok=false
+        fi
+        if [[ ! -d "$BIN_DIR" ]]; then
+            echo -e "${RED}ERROR: Build directory not found. Build the project first.${NC}"
+            ok=false
+        fi
     fi
     if [[ ! -f "$GZ_WORLD" ]]; then
         echo -e "${RED}ERROR: World file not found: ${GZ_WORLD}${NC}"
-        ok=false
-    fi
-    if [[ ! -d "$BIN_DIR" ]]; then
-        echo -e "${RED}ERROR: Build directory not found. Build the project first.${NC}"
         ok=false
     fi
     if [[ ! -f "$BASE_CONFIG" ]]; then
@@ -957,9 +960,7 @@ if [[ -n "$CONTACT_CAPTURE_PID" ]]; then
         echo -e "    ${YELLOW}Capture log:${NC} $CONTACT_CAPTURE_LOG"
         echo -e "    ${YELLOW}gz stderr:${NC}   ${SCENARIO_LOG_DIR}/gz_contacts.stderr"
     elif [[ $CONTACT_HELPER_RC -eq 3 ]]; then
-        # Issue #791 — fail-closed: topic published nothing despite contact
-        # sensors being expected (Contact plugin/sensors not firing).
-        check "Contact-sensor: contacts topic empty but expected — sensors/Contact-plugin not publishing (fail-closed #791)" 1
+        check "Contact-sensor: missing usable evidence for the selected drone" 1
         echo -e "    ${YELLOW}Capture log:${NC} $CONTACT_CAPTURE_LOG"
         echo -e "    ${YELLOW}gz stderr:${NC}   ${SCENARIO_LOG_DIR}/gz_contacts.stderr"
     else

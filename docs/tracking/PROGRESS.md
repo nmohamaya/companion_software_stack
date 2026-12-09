@@ -4358,6 +4358,14 @@ inventory remain SSOT in [tests/TESTS.md](../../tests/TESTS.md).
 
 ---
 
+### 2026-12-09 — Shared local CI checks
+
+The local and hosted drivers share the format, test, coverage, analysis and
+PR check commands. Each build profile has an independent directory. Added
+regression coverage for exit propagation and later-job execution after failure.
+
+---
+
 *Last updated after Improvement #120 (Issue #824 Fix A — occupancy-grid inflation flood-guard). See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*
 
 ---
