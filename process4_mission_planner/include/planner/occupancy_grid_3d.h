@@ -746,15 +746,9 @@ public:
             const bool has_radar_size = obj.radar_update_count > 0 &&
                                         std::isfinite(obj.estimated_radius_m) &&
                                         obj.estimated_radius_m > 0.0f;
-            // Issue #824 — FLOOD-GUARD: bound the radar footprint to a physically-
-            // sane obstacle size, not the grid half-extent. The half-extent clamp
-            // below is only a #792 *hang*-guard (keeps ceil()/res in int range); it
-            // still lets a degenerate estimated_radius_m (~46 m observed) inflate one
-            // object across the whole grid and seal it. When max_obstacle_inflation_
-            // radius_m_ > 0, cap the radius there first (still ≤ half-extent for the
-            // UB guard). Fail-safe: this can only *shrink* an over-inflated footprint,
-            // never grow one, and a real larger obstacle is covered by multiple
-            // detections + the reactive ObstacleAvoider3D. See DR-058.
+            // Issue #824: a configured cap bounds the footprint for environments
+            // with a validated maximum obstacle radius. One track can represent
+            // an entire obstacle, so the default keeps the detected radius.
             // Clamp the float to the half-extent BEFORE the int cast (mirrors the
             // obj_inflation UB-guard below): a finite-but-absurd config value would
             // otherwise make ceil()/res exceed INT_MAX and the cast itself is UB.

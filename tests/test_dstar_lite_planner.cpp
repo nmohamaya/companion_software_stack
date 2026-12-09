@@ -637,6 +637,44 @@ TEST(DStarLiteSearchTest, PathAround3DObstacle) {
     EXPECT_GT(planner.cached_path().size(), 10u);
 }
 
+TEST(Issue824FloodGuard, DefaultRouteClearsSingleLargeRadarObstacle) {
+    GridPlannerConfig config;
+    config.resolution_m  = 1.0f;
+    config.grid_extent_m = 40.0f;
+    DStarLitePlanner planner(config);
+
+    constexpr float obstacle_x            = 16.0f;
+    constexpr float obstacle_radius       = 10.0f;
+    auto            objects               = degenerate_radar_object();
+    objects.objects[0].position_x         = obstacle_x;
+    objects.objects[0].position_z         = 5.0f;
+    objects.objects[0].estimated_radius_m = obstacle_radius;
+    drone::ipc::Pose pose{};
+    pose.translation[2] = 5.0f;
+    planner.update_obstacles(objects, pose);
+    EXPECT_TRUE(planner.grid().is_occupied({16, 9, 5}));
+
+    const Waypoint target{32.0f, 0.0f, 5.0f, 0.0f, 2.0f, 3.0f, false};
+    ASSERT_TRUE(planner.plan(pose, target).valid);
+    ASSERT_FALSE(planner.using_direct_fallback());
+    const auto& path = planner.cached_path();
+    ASSERT_GT(path.size(), 1u);
+    EXPECT_NEAR(path.back()[0], target.x, config.resolution_m);
+    for (size_t i = 1; i < path.size(); ++i) {
+        const auto& from      = path[i - 1];
+        const auto& to        = path[i];
+        const float dx        = to[0] - from[0];
+        const float dy        = to[1] - from[1];
+        const float length_sq = dx * dx + dy * dy;
+        const float closest =
+            length_sq > 0.0f
+                ? std::clamp(((obstacle_x - from[0]) * dx - from[1] * dy) / length_sq, 0.0f, 1.0f)
+                : 0.0f;
+        EXPECT_GE(std::hypot(from[0] + closest * dx - obstacle_x, from[1] + closest * dy),
+                  obstacle_radius);
+    }
+}
+
 TEST(DStarLiteSearchTest, UnreachableGoalUsesDirectFallback) {
     GridPlannerConfig config;
     config.resolution_m       = 1.0f;

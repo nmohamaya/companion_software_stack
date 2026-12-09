@@ -68,10 +68,9 @@ struct GridPlannerConfig {
     bool require_radar_for_promotion = false;  // Require ≥1 radar update for hit-count promotion
                                                // (radar-confirmed path always works regardless)
     int max_static_cells = 0;                  // Cap on promoted static cells (0 = unlimited)
-    // Issue #824 — flood-guard: hard cap (m) on per-object inflation radius. Active by
-    // default (8 m) so even configs that don't set it are protected; a degenerate radar
-    // radius can't inflate one object across the grid. 0 = off (legacy half-extent cap).
-    float max_obstacle_inflation_radius_m = 8.0f;
+    // Optional cap for environments with a validated maximum obstacle radius.
+    // Zero retains the full detected footprint up to the grid's half-extent.
+    float max_obstacle_inflation_radius_m = 0.0f;
     bool  yaw_towards_travel = true;  // Face sensors toward next waypoint during NAVIGATE
     float yaw_smoothing_rate = 0.3f;  // EMA alpha for yaw transitions (0=frozen, 1=instant)
     // When `yaw_towards_velocity` is true (and `yaw_towards_travel` also true),
