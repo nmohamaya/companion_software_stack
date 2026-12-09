@@ -321,19 +321,21 @@ TEST(GazeboRadarGroundGate, MountCompensationTiltsRayIntoBodyFrame) {
     EXPECT_NEAR(el_i, -0.2f, 1e-5f);
 }
 
-TEST(GazeboRadarGroundGate, MountAngleClampGuardsTypos) {
-    // Issue #816 PR #819 review (Minor 3): mount extrinsics are unvalidated
-    // config; a "-8.7" typo for "-0.087" would mis-project every ray by ~500°.
-    // In-range values (incl. the physical extremes ±π) pass through untouched.
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(-0.087f), -0.087f);
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(0.0f), 0.0f);
+TEST(GazeboRadarGroundGate, MountAngleNormalizationPreservesRayOrientation) {
+    using Radar         = drone::hal::GazeboRadarBackend;
     constexpr float kPi = 3.14159265358979323846f;
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(kPi), kPi);
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(-kPi), -kPi);
-    // Out-of-range typos clamp to the ±π bound (the WARN, tested via log at
-    // construction, is the operator-facing half of the guard).
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(-8.7f), -kPi);
-    EXPECT_FLOAT_EQ(drone::hal::GazeboRadarBackend::clamp_mount_angle_rad(100.0f), kPi);
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(-0.087f), -0.087f);
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(kPi), kPi);
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(-kPi), -kPi);
+
+    const auto wrapped_mount =
+        drone::util::quat_from_rpy(0.0f, 0.0f, Radar::normalize_mount_angle_rad(1.5f * kPi));
+    const auto canonical_mount          = drone::util::quat_from_rpy(0.0f, 0.0f, -0.5f * kPi);
+    const auto [wrapped_az, wrapped_el] = Radar::sensor_to_body_angles(0.2f, -0.1f, wrapped_mount);
+    const auto [canonical_az, canonical_el] = Radar::sensor_to_body_angles(0.2f, -0.1f,
+                                                                           canonical_mount);
+    EXPECT_NEAR(wrapped_az, canonical_az, 1e-5f);
+    EXPECT_NEAR(wrapped_el, canonical_el, 1e-5f);
 }
 
 TEST(GazeboRadarGroundGate, RealObstacleKeptAcrossPitchSweep) {

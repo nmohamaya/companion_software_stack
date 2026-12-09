@@ -81,33 +81,24 @@ public:
         // az/el are BODY-frame (mount-compensated), so no downstream consumer
         // needs to know the extrinsics.  x500_companion lidar: pitch −0.087.
         //
-        // PR #819 review (Minor 3) — sanity-clamp the mount extrinsics to
-        // [-π, π] and WARN, mirroring the attitude-margin clamp below.  Unlike
-        // the margin (bounded [0,0.35]) these were UNVALIDATED config, yet a
-        // mis-entered mount angle silently mis-projects EVERY ray for the whole
-        // run: a "-8.7" typo for "-0.087" rotates returns by ~500° instead of
-        // −5°, corrupting the body-frame az/el the entire downstream stack
-        // trusts.  |angle|>π is never a real physical mount (rotations wrap), so
-        // clamping there converts a silent corruption into a loud WARN.  Bias:
-        // keep the clamped value rather than fail hard — a typo degrades to a
-        // bounded mis-projection the WARN surfaces, not a crash mid-flight.
-        const auto clamp_mount_rad = [](const char* name, float raw) -> float {
-            const float clamped = clamp_mount_angle_rad(raw);
-            if (clamped != raw) {
-                DRONE_LOG_WARN("[GazeboRadar] {}={} rad out of range [-pi,pi] - likely a typo "
-                               "(e.g. -8.7 for -0.087); clamping to {}. Every ray is "
-                               "mis-projected until corrected.",
-                               name, raw, clamped);
+        const auto read_mount_rad = [&](const char* name, float default_rad) {
+            const float raw = cfg.get<float>(section + name, default_rad);
+            if (!std::isfinite(raw)) {
+                DRONE_LOG_WARN("[GazeboRadar] {}={} rad is nonfinite, using default {} rad", name,
+                               raw, default_rad);
+                return default_rad;
             }
-            return clamped;
+            const float normalized = normalize_mount_angle_rad(raw);
+            if (normalized != raw) {
+                DRONE_LOG_WARN("[GazeboRadar] {}={} rad is outside [-pi,pi], using equivalent "
+                               "angle {} rad. Verify the configured value.",
+                               name, raw, normalized);
+            }
+            return normalized;
         };
-        const float mr = clamp_mount_rad(
-            "mount_roll_rad", cfg.get<float>(section + drone::cfg_key::hal::MOUNT_ROLL_RAD, 0.0f));
-        const float mp = clamp_mount_rad(
-            "mount_pitch_rad",
-            cfg.get<float>(section + drone::cfg_key::hal::MOUNT_PITCH_RAD, -0.087f));
-        const float my = clamp_mount_rad(
-            "mount_yaw_rad", cfg.get<float>(section + drone::cfg_key::hal::MOUNT_YAW_RAD, 0.0f));
+        const float mr    = read_mount_rad(drone::cfg_key::hal::MOUNT_ROLL_RAD, 0.0f);
+        const float mp    = read_mount_rad(drone::cfg_key::hal::MOUNT_PITCH_RAD, -0.087f);
+        const float my    = read_mount_rad(drone::cfg_key::hal::MOUNT_YAW_RAD, 0.0f);
         sensor_to_body_q_ = drone::util::quat_from_rpy(mr, mp, my);
         // Widen the post-noise angle clamps by the mount's TOTAL rotation
         // angle (PR #819 review): a general 3D mount couples roll/pitch/yaw
@@ -264,15 +255,13 @@ public:
         return {az_b, el_b};
     }
 
-    /// Issue #816 PR #819 review (Minor 3) — sanity-clamp a mount extrinsic
-    /// angle to the physical range [-π, π].  |angle| > π is never a real mount
-    /// (rotations wrap) and indicates a config typo (e.g. -8.7 for -0.087),
-    /// which would silently mis-project EVERY emitted ray.  Pure + static so the
-    /// clamp is directly unit-testable (same pattern as ground_gate_should_reject);
-    /// the constructor pairs it with a WARN when the value was out of range.
-    [[nodiscard]] static float clamp_mount_angle_rad(float raw) {
-        constexpr float kPiRad = 3.14159265358979323846f;
-        return std::clamp(raw, -kPiRad, kPiRad);
+    /// Return the equivalent angle for a finite input in canonical radians.
+    [[nodiscard]] static float normalize_mount_angle_rad(float raw) {
+        constexpr double kPiRad = 3.14159265358979323846;
+        if (std::abs(raw) <= static_cast<float>(kPiRad)) {
+            return raw;
+        }
+        return static_cast<float>(std::remainder(static_cast<double>(raw), 2.0 * kPiRad));
     }
 
     /// Issue #816 — attitude-aware HAL ground gate (shares the math with the
