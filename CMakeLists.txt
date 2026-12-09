@@ -155,13 +155,24 @@ elseif(NOT ZENOH_CONFIG_PATH AND ALLOW_INSECURE_ZENOH)
         "(ALLOW_INSECURE_ZENOH=ON). Traffic may be unencrypted/unauthenticated.")
 endif()
 
-find_package(zenohc REQUIRED)
+option(CI_DEPENDENCY_PROFILE "Build with only the dependencies installed by CI" OFF)
+if(CI_DEPENDENCY_PROFILE)
+    find_package(zenohc 1.7.2 EXACT REQUIRED)
+else()
+    find_package(zenohc REQUIRED)
+endif()
 if(ZENOH_CONFIG_PATH)
     add_compile_definitions(ZENOH_CONFIG_PATH="${ZENOH_CONFIG_PATH}")
 endif()
 message(STATUS "  Zenoh        : REQUIRED (zenohc ${zenohc_VERSION})")
 
 # ── Optional dependencies (simulator / real-hardware backends) ──
+if(CI_DEPENDENCY_PROFILE)
+    foreach(package MAVSDK OpenCV gz-transport14 gz-msgs11 gz-transport13 gz-msgs10)
+        set(CMAKE_DISABLE_FIND_PACKAGE_${package} TRUE)
+    endforeach()
+endif()
+
 find_package(MAVSDK QUIET)
 if(MAVSDK_FOUND)
     message(STATUS "  MAVSDK       : ${MAVSDK_VERSION} — MavlinkFCLink backend available")
@@ -204,7 +215,11 @@ endif()
 # Uses ExternalProject_Add for flag isolation (AirSim's CommonSetup.cmake
 # mutates global CXX_FLAGS which would break our -Werror policy).
 # See cmake/FindAirSim.cmake for details.
-include(cmake/FindAirSim.cmake)
+if(CI_DEPENDENCY_PROFILE)
+    set(COSYS_AIRSIM_FOUND FALSE)
+else()
+    include(cmake/FindAirSim.cmake)
+endif()
 
 # ── ML model presets ───────────────────────────────────────
 include(cmake/ModelPresets.cmake)

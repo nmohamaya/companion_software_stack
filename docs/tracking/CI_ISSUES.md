@@ -755,3 +755,13 @@ Moved the `GazeboRadarGroundGate` suite from the tail of the file into the `#ifd
   (No `-DHAVE_GAZEBO` → reproduces the CI compile of the `#else` branch. It passed after the fix.)
 - When appending tests to a file, confirm which preprocessor branch the insertion point is in — "end of file" is not the same as "end of the primary branch". `grep -n '#ifdef\|#else\|#endif'` first.
 - Longer-term: a `--no-gazebo` local build config (or a CI-mirroring lightweight compile check) would catch the whole class; logged as a dev-tooling improvement in IMPROVEMENTS.md.
+
+## CI-014 — Local formatter failure reported as a pass
+
+The local format gate returned success when its formatter exited nonzero.
+Bash suppressed errexit throughout the job function because it was called in
+an `if` condition, and the final success message replaced the failed status.
+
+The local dispatcher now starts each shared check in a separate Bash process.
+Regression tests inject a formatter failure and check that later independent
+jobs still run. The same shared check runs in the hosted workflow.

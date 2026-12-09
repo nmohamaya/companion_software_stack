@@ -4342,10 +4342,50 @@ inventory remain SSOT in [tests/TESTS.md](../../tests/TESTS.md).
 
 ---
 
-### Improvement #120 — #816 attitude-gate review follow-ups: mount-angle normalization and DR-057 hardening (PR #819 review)
+### Improvement #120 — Occupancy-grid flood-guard: cap per-object inflation radius (Issue #824 Fix A)
 
-**Date:** 2026-07-14  
-**Category:** Perception / HAL — safety hardening + design-rationale audit trail (review follow-up on the merged #816 PRs #818/#819)  
+**Date:** 2026-07-13  
+**Category:** Mission Planner / Perception→Grid / Safety (Issue #824 Fix A — the grid-side backstop)  
+**Files Modified:**
+- `process4_mission_planner/include/planner/occupancy_grid_3d.h` — `max_obstacle_inflation_radius_m` clamps a radar-confirmed object's inflation to a physically-sane footprint instead of the grid half-extent (the #792 hang-guard). Adds the `total_radius_clamped()` counter (surfaced as `radius_clamped=` in the periodic `[Grid]` line) and per-object `est_radius=`/`radar_updates=` in the `[Grid]` DEBUG line.
+- `process4_mission_planner/include/planner/grid_planner_base.h` — `GridPlannerConfig::max_obstacle_inflation_radius_m` (default 0, opt-in for environments with a validated maximum obstacle size); passed through to the grid.
+- `common/util/include/util/config_keys.h`, `config/default.json` — `mission_planner.occupancy_grid.max_obstacle_inflation_radius_m` key + default (0.0).
+- `process4_mission_planner/src/main.cpp` — config read via `validate_and_clamp` ([0,50], biased false-accept).
+- `process4_mission_planner/include/planner/dstar_lite_planner.h` — fixed the mislabelled `dynamic=` field in the `[D*Lite] No path` log (PR #822 printed the dynamic count under `occupied=` and `dynamic − static` under `dynamic=`).
+- `tests/test_dstar_lite_planner.cpp` — `Issue824FloodGuard` checks the optional cap and verifies a route clears a large radar obstacle with the default.
+
+**What/Why:** A captured scenario-18 bad run (via `tools/capture_planner_bad_run.sh`) showed a single radar-confirmed object with a degenerate ~46 m back-projected radius inflating to ~1686 cells and saturating the `max_static_cells=800` cap, genuinely sealing the planning grid — the drone stalled and the mission FAILED (`shadow_astar_pts=0`: a full A\* also found no path, so this is **not** a planner bug — #821's A\*-fallback idea was correctly rejected by the data). Fix A provides an opt-in grid cap. The default retains large obstacles represented by a single radar track. Fix B (validate `estimated_radius_m` at the UKF source) lands as a separate PR — defense-in-depth. See DR-058; root-cause analysis in BUG_FIXES Fix #824. Counts SSOT in [tests/TESTS.md](../../tests/TESTS.md).
+
+---
+
+### 2026-12-09 — Shared local CI checks
+
+The local and hosted drivers share the format, test, coverage, analysis and
+PR check commands. Each build profile has an independent directory. Added
+regression coverage for exit propagation and later-job execution after failure.
+
+---
+
+### Improvement #121 — Velocity-reliability gate at the fusion source (Issue #826, Cosys LiDAR flood)
+
+**Date:** 2026-07-14
+
+**Category:** Perception / Fusion / Safety (Issue #826 — perception root fix, no backstop)
+
+**Files Modified:**
+- Fusion publishes UKF velocity quality for grid prediction and retains the original estimate for reactive avoidance.
+- `process2_perception/src/main.cpp` — periodic `[VelGate]` canary (~10 s, beside the #816 `[GroundGate]` line).
+- `config/default.json` — `perception.fusion.radar.velocity_reliability_max_cov` (default 2.0; 0 disables).
+- `tests/test_fusion_engine.cpp` — `Issue826VelocityGate` covers the threshold, the disabled gate and reactive avoidance of an uncertain closing track.
+
+**What/Why:** On the Cosys-AirSim LiDAR scenario the drone took off but moved erratically, never rounded the obstacle course, and hovered/landed near start (user-observed). Telemetry: `dynamic=8013`, `static`-cap saturated, **932 no-path** ticks — the grid was *sealed*. Root: ~90% of the "static" LiDAR clusters carried spurious velocities (> 0.5 m/s) from cluster-association jitter, and the planner's velocity-prediction inflation (#256) sprayed a 2 s swath per object, flooding the grid. The #824 radius flood-guard fired but couldn't help — this is a *velocity/count* flood, not a *radius* one. Fusion supplies its velocity quality through `DetectedObject`. The grid uses the quality to skip speculative inflation while the avoider retains the measured velocity. **No grid backstop** — deliberately, so the next Cosys run's `predictions`/`dynamic` telemetry directly measures whether the root fix worked (a backstop would mask it). Fixes **Driver 2** (dominant); **Driver 1** (LiDAR over-clustering, 268–463 clusters → ~53 objects vs 9 real) is assessed after this validates. See DR-059; BUG_FIXES Fix #826. Counts SSOT in [tests/TESTS.md](../../tests/TESTS.md).
+
+---
+
+### Improvement #122 — #816 attitude-gate review follow-ups: mount-angle normalization and DR-057 hardening (PR #819 review)
+
+**Date:** 2026-07-14
+**Category:** Perception / HAL — safety hardening + design-rationale audit trail (review follow-up on the merged #816 PRs #818/#819)
 **Files Modified:**
 - `common/hal/include/hal/gazebo_radar.h` normalizes finite mount angles modulo 2π and warns when a configured angle is outside the canonical interval. Nonfinite inputs use the per-axis default.
 - `process2_perception/src/ukf_fusion_engine.cpp` — **Minor 4:** documented that the fusion ground-filter outer guard checks only `has_altitude_` (not `has_pose_`); harmless because `is_ground_return()` re-checks both internally and fail-safe KEEPs when either is missing (pose lives at the single authoritative point inside the gate).
@@ -4356,4 +4396,4 @@ inventory remain SSOT in [tests/TESTS.md](../../tests/TESTS.md).
 
 ---
 
-*Last updated after Improvement #120 (Issue #816 — PR #819 review follow-ups: mount-angle normalization and DR-057 hardening). See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*
+*Last updated after Improvement #122. See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*

@@ -34,45 +34,19 @@
   - [Adding a New Matrix Leg](#adding-a-new-matrix-leg)
   - [Local Reproduction](#local-reproduction)
     - [Automated: `deploy/run_ci_local.sh`](#automated-deployrun_ci_localsh)
-      - [Available Job Tags](#available-job-tags)
-    - [Manual: Reproducing a Single CI Leg](#manual-reproducing-a-single-ci-leg)
-
 ---
 
 ## Pipeline Overview
 
-The CI pipeline has **3 jobs** totalling **6 parallel runners** at peak:
-
-| Job | Purpose | Runners | Gate? |
-|-----|---------|---------|-------|
-| `format-check` | Verify all C++ files match `.clang-format` | 1 | Yes — blocks `build-and-test` |
-| `build-and-test` | Compile + run tests for each sanitizer variant | 4 | No — `fail-fast: false`, all legs run |
-| `coverage` | Build with gcov, run tests, upload lcov report | 1 | No — independent |
-
-**IPC backend:** Zenoh is the sole IPC backend (SHM was removed in Issue #126). All CI jobs build with Zenoh and `ALLOW_INSECURE_ZENOH=ON`.
-
-**Total wall-clock time:** ~4–6 minutes (format-check ~30 s, then build matrix ~3–5 min in parallel).
-
----
+Local CI and the hosted workflows use [the same job commands](../../deploy/ci_check.sh).
+Format, doc lint, Release, sanitizer, coverage and Python checks are independent.
+A failure in one matrix leg leaves the remaining legs running. Static analysis,
+the safety audit and agent boundaries are advisory. The PR-size check is a gate.
 
 ## Job Dependency Graph
 
-```
-                  ┌─────────────┐
-                  │format-check │  ← Fast gate (~30 s)
-                  └──────┬──────┘
-                         │ needs: format-check
-          ┌──────────────┼──────────────┐
-          ▼              ▼              ▼
-   ┌─────────────┐ ┌──────────┐ ┌──────────┐
-   │   build     │ │  build   │ │  build   │  ... (4 legs total)
-   │  (default)  │ │  (asan)  │ │  (tsan)  │
-   └─────────────┘ └──────────┘ └──────────┘
-
-   ┌────────────────┐
-   │    coverage    │  ← Independent, no gate dependency
-   └────────────────┘
-```
+The shared runner executes local jobs serially and collects each result.
+GitHub Actions can run the same checks in parallel.
 
 ---
 
@@ -375,76 +349,29 @@ To add a new sanitizer combination:
 
 ### Automated: `deploy/run_ci_local.sh`
 
-The easiest way to verify CI will pass is the local CI runner script. It mirrors
-the exact same jobs, flags, and exclusions as `.github/workflows/ci.yml`.
+Run from a committed checkout on Ubuntu 24.04 with the C++ and Python test
+dependencies installed. CI requires matching Zenoh C and C++ 1.7.2 components.
+Use `CI_ZENOH_PREFIX` to point to a complete installation prefix if the host
+uses a different Zenoh version. Nothing in the local driver fetches a Git
+remote or installs packages.
 
 ```bash
-# Quick check — format + build+test (~40 s)
-bash deploy/run_ci_local.sh --quick
-
-# Full CI — all 6 jobs (format + build + 3 sanitizers + coverage)
 bash deploy/run_ci_local.sh
-
-# Run a single job by tag
-bash deploy/run_ci_local.sh --job FMT         # clang-format check
-bash deploy/run_ci_local.sh --job BUILD       # Debug build + test
-bash deploy/run_ci_local.sh --job ASAN        # AddressSanitizer
-bash deploy/run_ci_local.sh --job TSAN        # ThreadSanitizer
-bash deploy/run_ci_local.sh --job UBSAN       # UBSanitizer
-bash deploy/run_ci_local.sh --job COV         # Coverage build + lcov report
+bash deploy/run_ci_local.sh --quick
+bash deploy/run_ci_local.sh --job TSAN
 ```
 
-#### Available Job Tags
+The quick run covers formatting, documentation lint and Release tests. The
+full run adds ASan, TSan, UBSan, coverage, Python and PR checks, plus static
+analysis and the safety audit. The coverage job includes advisory clang-tidy
+and changed-line coverage. `--help` shows the available tags.
 
-| Tag | CI Equivalent | Description |
-|-----|---------------|-------------|
-| `FMT` | `format-check` | clang-format-18 dry-run with `--Werror` |
-| `BUILD` | `build (default)` | Debug build + all tests |
-| `ASAN` | `build (asan)` | AddressSanitizer |
-| `TSAN` | `build (tsan)` | ThreadSanitizer (excludes Zenoh/Mavlink/Yolo tests) |
-| `UBSAN` | `build (ubsan)` | UndefinedBehaviorSanitizer |
-| `COV` | `coverage` | Coverage build + lcov report |
+Set `CI_BUILD_ROOT` to override the default `build-ci` directory and
+`CI_JOBS` to control parallelism. `CI_BASE` defaults to the locally available
+`origin/main` reference. Set `CI_PYTHON` to a Python 3.12 interpreter with
+the `.[dev]` dependencies installed if you use a virtual environment.
+Generated evidence stays under `evidence/`.
 
-The script prints a color-coded summary at the end:
-
-```
-  CI Summary
-  Total : 6
-  Passed: 6
-  Failed: 0
-  Time  : 312s
-
-✓ CI would PASS
-```
-
-### Manual: Reproducing a Single CI Leg
-
-To reproduce a specific CI failure manually, match the CI environment:
-
-```bash
-# 1. Use the same Ubuntu version (or close to it)
-#    CI uses ubuntu-24.04
-
-# 2. Install the same dependencies
-sudo apt-get install -y build-essential cmake libspdlog-dev \
-  libeigen3-dev nlohmann-json3-dev libgtest-dev
-
-# 3. Build with the same flags as the failing leg
-#    Example: reproducing an asan failure
-cmake -B build \
-  -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_FLAGS="-Werror -Wall -Wextra" \
-  -DALLOW_INSECURE_ZENOH=ON \
-  -DENABLE_ASAN=ON
-cmake --build build -j$(nproc)
-ctest --test-dir build --output-on-failure -j$(nproc)
-```
-
-**Common local vs CI differences:**
-- Anaconda `LD_LIBRARY_PATH` can mask system libraries locally
-- Local machine may have additional packages (MAVSDK, OpenCV, Gazebo) that CI lacks
-- Kernel ASLR bits differ (local kernel >=6.17 may need `vm.mmap_rnd_bits=28` for TSan)
-
----
-
-*Last updated: 2026-03-19 — updated to reflect Zenoh-only pipeline (SHM backend removed in Issue #126). 3 jobs, 4-leg sanitizer matrix, 6 local CI tags.*
+GitHub configures the TSan host with `vm.mmap_rnd_bits=28`. Where necessary,
+the local wrapper uses `setarch -R` for the TSan job without changing the
+host's setting. If the host rejects that operation, the TSan job fails visibly.

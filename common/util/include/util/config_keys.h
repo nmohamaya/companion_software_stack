@@ -490,6 +490,13 @@ inline constexpr const char* RADAR_PROMOTION_HITS =
 inline constexpr const char* MIN_PROMOTION_DEPTH_CONFIDENCE =
     "mission_planner.occupancy_grid.min_promotion_depth_confidence";
 inline constexpr const char* MAX_STATIC_CELLS = "mission_planner.occupancy_grid.max_static_cells";
+// Issue #824 — flood-guard: hard cap on per-object inflation radius (metres). A
+// radar-confirmed object inflates using its back-projected estimated_radius_m,
+// previously clamped only to the grid half-extent (a #792 *hang*-guard). A
+// degenerate ~46 m radius could inflate one object to ~1686 cells and seal the
+// grid. This bounds the footprint to a physically-sane obstacle size (0 = off).
+inline constexpr const char* MAX_OBSTACLE_INFLATION_RADIUS_M =
+    "mission_planner.occupancy_grid.max_obstacle_inflation_radius_m";
 inline constexpr const char* REQUIRE_RADAR_FOR_PROMOTION =
     "mission_planner.occupancy_grid.require_radar_for_promotion";
 inline constexpr const char* PREDICTION_ENABLED =
@@ -829,14 +836,15 @@ inline constexpr const char* GT_DETECTION_RADIUS_M = "benchmark.gt_detection_rad
 // Cosys-AirSim simulation settings
 // ═══════════════════════════════════════════════════════════
 namespace cosys_airsim {
-inline constexpr const char* SECTION      = "cosys_airsim";
-inline constexpr const char* HOST         = "cosys_airsim.host";
-inline constexpr const char* PORT         = "cosys_airsim.port";
-inline constexpr const char* CAMERA_NAME  = "cosys_airsim.camera_name";
-inline constexpr const char* RADAR_NAME   = "cosys_airsim.radar_name";
-inline constexpr const char* ECHO_NAME    = "cosys_airsim.echo_name";
-inline constexpr const char* IMU_NAME     = "cosys_airsim.imu_name";
-inline constexpr const char* VEHICLE_NAME = "cosys_airsim.vehicle_name";
+inline constexpr const char* SECTION         = "cosys_airsim";
+inline constexpr const char* HOST            = "cosys_airsim.host";
+inline constexpr const char* PORT            = "cosys_airsim.port";
+inline constexpr const char* RPC_TIMEOUT_SEC = "cosys_airsim.rpc_timeout_sec";
+inline constexpr const char* CAMERA_NAME     = "cosys_airsim.camera_name";
+inline constexpr const char* RADAR_NAME      = "cosys_airsim.radar_name";
+inline constexpr const char* ECHO_NAME       = "cosys_airsim.echo_name";
+inline constexpr const char* IMU_NAME        = "cosys_airsim.imu_name";
+inline constexpr const char* VEHICLE_NAME    = "cosys_airsim.vehicle_name";
 }  // namespace cosys_airsim
 
 }  // namespace drone::cfg_key

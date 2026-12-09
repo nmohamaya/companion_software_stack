@@ -395,6 +395,13 @@ When `ZENOH_CONFIG_PATH` is set, it's compiled in as `ZENOH_CONFIG_PATH="/path/t
 
 ## Perception (Process 2)
 
+### 2026-12-09 — Perception drain deadline regression
+
+A sleeping feeder in the test could be descheduled while the receiver polled
+the buffer. The fixture could exit through the empty-buffer branch even when
+the deadline was correct. Tracker and fusion now share a clock-backed deadline
+that the test exercises with a mock clock and data at the expiry boundary.
+
 ---
 
 ### Fix #4 — Uninitialized `total_cost` in HungarianSolver::Result
@@ -1935,6 +1942,20 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-09 — Unusable contact capture produced a clean verdict
+
+Scenario 02 verdict calibration reproduced a pass for nonempty capture files
+containing unrelated, malformed or truncated data. The strict check now
+requires a complete collision pair involving the selected drone. Allowlisted
+ground contact supplies liveness evidence without counting as a collision.
+Captured obstacle contact still fails. The scenario runner reports missing
+evidence separately and lets dry-run validation proceed without runtime binaries.
+
+The December 9 isolated SITL run exposed a second parser error. The contact
+stream includes a nested timestamp header ahead of the collision names and
+wrench blocks after them. The parser now tracks brace depth and evaluates
+each pair when its enclosing contact block closes.
+
 ---
 
 ### Fix #791 — Gazebo scenarios couldn't detect obstacle collisions → false PASS (Issue #791)
@@ -3386,6 +3407,44 @@ the first commit. Bug C — CI ThreadSanitizer leg on PR #782.
 3. Rate-limit / debounce floors must be recorded on the *dominant* outcome
    path, not just the success path — for a stuck-thread tool the dominant
    path is timeout.
+
+---
+
+### Fix #824 — Radar over-inflation floods the occupancy grid and seals the planning grid (Issue #824)
+
+**Date:** 2026-07-13
+**Severity:** High — denial-of-navigation (mission stall). Not loss-of-vehicle (the drone hovers safely), but a single ghost/degenerate detection can seal the entire planning grid.
+**Files:** `process4_mission_planner/include/planner/occupancy_grid_3d.h`, `grid_planner_base.h`, `common/util/include/util/config_keys.h`, `config/default.json`, `process4_mission_planner/src/main.cpp` (Fix A). Fix B (UKF source) in a follow-up PR.
+
+**Root cause.** A radar-confirmed obstacle inflates the occupancy grid using its back-projected `estimated_radius_m` (`ukf_fusion_engine.cpp:1485`, `= bbox_w · range / (2·fx)` — which explodes for a wide bbox at long range), clamped only to the grid half-extent (`occupancy_grid_3d.h`, Issue #792). That half-extent clamp is a *hang*-guard (keeps `ceil(radius/res)` in `int` range), **not** a *flood*-guard: there was no physically-sane upper bound on obstacle radius. A single object with a degenerate ~46 m radius inflated to ~1686 cells (~67% of the 2 m-resolution flight plane) and, being radar-confirmed, promoted to the `max_static_cells=800` cap — permanently sealing the grid.
+
+**Symptom & how it was found.** Scenario-18 (`perception_avoidance`) intermittently FAILED on "Mission complete" (drone stalls, no collision, no emergency-land). Found by capturing a bad run with `tools/capture_planner_bad_run.sh` (built on the PR #822 `[PlannerDiag]` instrumentation): `no_path=22`, and **`shadow_astar_pts=0` on all 60 no-path ticks** — a full A\* also finds no path, proving the seal is REAL (not D\*Lite incremental staleness). This correctly *rejected* the Issue-#821 A\*-fallback hypothesis before it was implemented. The `[Grid]` telemetry showed `static` pinned at 800 and `occupied` (dynamic) peaking at 1686 from only ~5 UKF tracks / 1–15 fused objects (scenario has 4 real obstacles) → a few objects with enormous footprints, not a detection-count flood.
+
+**Fix A (this PR) — optional grid flood guard.** `max_obstacle_inflation_radius_m` defaults to 0 so a single track retains the full detected footprint up to the grid half-extent. Set a positive cap only after validating the maximum obstacle size in the operating environment. The regression checks that a route clears a single 10 m-radius radar obstacle with the shipped default. See DR-058.
+
+**Fix B (follow-up PR) — UKF source clamp (root cause).** Validate/clamp `estimated_radius_m` at `ukf_fusion_engine.cpp` so a track cannot emit an absurd radius (ties into Epic #237 size estimation + #799 radar-ghost suppression). Defense-in-depth with Fix A.
+
+**Also fixed:** the mislabelled `dynamic=` field in the `[D*Lite] No path` log (PR #822 printed the dynamic count under `occupied=` and `dynamic − static` under `dynamic=`).
+
+**Found by:** capture-harness bad-run + `[PlannerDiag]`/`[Grid]` instrumentation (observability-before-remediation). **Prevention:** the `radius_clamped=` counter in the `[Grid]` run-report surfaces the guard firing so this bug class cannot silently recur.
+
+---
+
+### Fix #826 — Spurious LiDAR-cluster velocities flood & seal the planning grid (Issue #826)
+
+**Date:** 2026-07-14
+**Severity:** High — denial-of-navigation (mission stall) on the Cosys-AirSim LiDAR scenario. Distinct root from #824.
+**Files:** `process2_perception/include/perception/ukf_fusion_engine.h`, `process2_perception/src/ukf_fusion_engine.cpp`, `process2_perception/src/main.cpp`, `config/default.json`.
+
+**Symptom & how it was found.** On `cosys_static` (scenario 30, Cosys-AirSim/UE5, run with `--gui`), the drone took off but moved erratically, never rounded the obstacle course (reached only waypoint 2/3), returned near start, hovered, and landed — user-observed and telemetry-confirmed: `[D*Lite] No path` = **932 ticks**, `dynamic(peak)=8013`, `static(peak)=500` (= `max_static_cells` cap), `predictions(peak)=34980`, 10× `NAVIGATE_UNSTUCK`. The #824 radius flood-guard (Fix A) **fired** (`radius_clamped=89`) but did not help.
+
+**Root cause.** `CosysRadar` is LiDAR-as-radar (8192 pts/scan → 268–463 clusters → ~53 objects vs **9 real obstacles**). On a *static* scene, ~90% of these clusters carried spurious velocities > 0.5 m/s (cluster-association jitter, not real motion). The occupancy grid's velocity-based prediction inflation (`occupancy_grid_3d.h`, Issue #256) fires for any object with speed > 0.5 m/s, walking a `prediction_dt_s=2 s` swath (up to 200 cell-steps) and inflating a disk at each — ~31 predicting objects/tick, each spraying a swath → the grid floods and seals. The velocity was *unreliable at the source*: the emit path (`fused.velocity_3d = ukf.velocity()`) copied the raw UKF state velocity with no reliability check.
+
+**Fix.** Fusion publishes the original velocity and marks it uncertain when the largest UKF velocity variance exceeds `velocity_reliability_max_cov`. The occupancy grid retains the current obstacle footprint and skips speculative inflation for uncertain velocities. Reactive avoidance still receives measured closing motion. The `[VelGate]` counters report estimates gated and considered. See DR-059.
+
+**Scope.** Fixes **Driver 2** (spurious-velocity prediction inflation — dominant). **Driver 1** (LiDAR over-clustering: 268–463 → ~53 objects vs 9) is a separate root, assessed after this validates.
+
+**Found by:** Cosys `--gui` validation of #824 Fix A (which fired but was insufficient) + `[Grid]`/`[D*Lite]` telemetry. **Prevention:** the `[VelGate]` canary surfaces the gated fraction per run so a regression is visible; The `Issue826VelocityGate` suite covers the closing-track regression.
 
 ---
 
