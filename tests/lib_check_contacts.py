@@ -97,16 +97,19 @@ def parse_contacts(
     the other does NOT match any allowlist token, plus whether any complete
     contact pair tied to the selected drone was observed.
 
-    The parser tracks brace depth within each contact. Gazebo includes nested
-    header and wrench blocks alongside the two collision fields.
+    The parser records an obstacle collision once both collider blocks close.
+    A contact cut off inside a later wrench block still contains that pair.
+    Strict clean evidence requires a complete outer contact.
     """
     events: set[tuple[str, str]] = set()
     saw_drone_contact = False
 
     depth = 0
     current_collision_block: str | None = None  # "collision1" or "collision2" or None
+    collision_name: str | None = None
     name1: str | None = None
     name2: str | None = None
+    saw_drone_pair = False
 
     with log_path.open("r", errors="replace") as fh:
         for raw_line in fh:
@@ -127,6 +130,7 @@ def parse_contacts(
                 name1 = None
                 name2 = None
                 current_collision_block = None
+                saw_drone_pair = False
                 continue
 
             if depth == 0:
@@ -136,29 +140,32 @@ def parse_contacts(
                 if depth == 1:
                     collision = _COLLISION_OPEN_RE.match(line)
                     current_collision_block = collision.group(1) if collision else None
+                    collision_name = None
                 depth += 1
                 continue
 
             if line == "}":
                 depth -= 1
-                if depth == 1:
+                if depth == 1 and current_collision_block:
+                    if current_collision_block == "collision1":
+                        name1 = collision_name
+                    else:
+                        name2 = collision_name
                     current_collision_block = None
-                if depth != 0 or not name1 or not name2:
-                    continue
-                drone_name, other_name = _classify_pair(name1, name2, drone_pattern)
-                if drone_name and other_name:
+                    if name1 and name2:
+                        drone_name, other_name = _classify_pair(name1, name2, drone_pattern)
+                        if drone_name and other_name:
+                            saw_drone_pair = True
+                            if not is_allowlisted(other_name, allowlist):
+                                events.add((drone_name, other_name))
+                if depth == 0 and saw_drone_pair:
                     saw_drone_contact = True
-                    if not is_allowlisted(other_name, allowlist):
-                        events.add((drone_name, other_name))
                 continue
 
             if depth == 2 and current_collision_block:
                 name = _NAME_RE.match(line)
                 if name:
-                    if current_collision_block == "collision1":
-                        name1 = name.group(1)
-                    else:
-                        name2 = name.group(1)
+                    collision_name = name.group(1)
 
     return sorted(events), saw_drone_contact
 
@@ -278,7 +285,7 @@ def main() -> int:
         print(f"[contact-sensor] FAIL: cannot read contacts: {exc}", file=sys.stderr)
         return 2
 
-    if args.expect_nonempty and not saw_drone_contact:
+    if not events and args.expect_nonempty and not saw_drone_contact:
         print(
             f"[contact-sensor] FAIL: no complete contact pair for the selected drone "
             f"'{args.drone_pattern}' in {args.log_path} (insufficient evidence).",
