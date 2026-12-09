@@ -1601,3 +1601,26 @@ The default is 0. A single radar track can represent an entire large obstacle, a
 **Revisit when:** the UKF can distinguish a degenerate size estimate from the observed size of a large obstacle.
 
 **Date:** 2026-07-13 (Issue #824, Fix A)
+
+---
+
+## DR-059: Gate occupancy-grid velocity prediction using UKF covariance (Issue #826)
+
+**Question:** On the Cosys-AirSim LiDAR scenario, the fusion engine emitted **spurious velocities** for jittery / re-associated LiDAR clusters on a *static* scene (~90% of accepted objects carried > 0.5 m/s). Those velocities drove the planner's velocity-based prediction inflation (Issue #256) — each a 2 s swath — flooding the occupancy grid (`dynamic=8013`, `static`-cap saturated, **932 no-path** ticks) and sealing it; the drone couldn't complete the loop. Where should the noise be killed, and using what signal?
+
+**Decision.** Fusion publishes the raw velocity and its quality on the detection. The occupancy grid skips speculative inflation when the maximum variance in the UKF velocity block exceeds the configured threshold. It still marks the observed footprint. Reactive avoidance continues to use measured closing speed even when the lateral velocity is uncertain.
+
+A new track starts with a velocity covariance of 50·I. At the default threshold of 2.0 (m/s)² its prediction becomes eligible as the covariance converges. A threshold of 0 disables the grid gate.
+
+**Arguments considered:**
+- *Grid-side backstop only (cap prediction/dynamic cells)* — resolves the seal but **masks** whether the perception noise is actually fixed, and treats the symptom. Rejected as the primary fix per the observability-first argument; a cap can still be added later as defence-in-depth, but only once the source is measured clean.
+- *Raise the prediction speed threshold (0.5 → higher)* — a blunt planner-side knob that also suppresses real slow movers, and still trusts a noisy velocity below the new threshold. Rejected: not reliability-aware.
+- *Gate on track age / `radar_update_count`* — a coarser maturity proxy. Covariance subsumes it (a fresh track *has* high covariance) and directly measures reliability regardless of the maturation mechanism (re-association vs jitter). Covariance chosen; age remains available if a second signal is ever needed.
+
+**Scope / boundary (honest):** this fixes **Driver 2** (spurious-velocity prediction inflation — the dominant contributor). **Driver 1** (CosysRadar/LiDAR *over-clustering*: 268–463 clusters → ~53 objects vs 9 real) is a separate root, deferred until Driver-2 telemetry is measured — with **no backstop**, the next Cosys run's `predictions`/`dynamic` will show exactly how much of the flood Driver 2 accounted for and whether clustering must also be tightened.
+
+**Permanent instrumentation:** `[VelGate] gated=… considered=…` counts estimates gated for grid prediction and all estimates evaluated.
+
+**Revisit when:** Driver-2 telemetry is in — if the flood persists, tighten CosysRadar clustering (Driver 1); if real moving-obstacle scenarios (e.g. dynamic Cosys) show *under*-prediction, raise `velocity_reliability_max_cov` or add a converged-velocity fast-path.
+
+**Date:** 2026-07-14 (Issue #826)

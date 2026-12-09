@@ -143,7 +143,7 @@ bash deploy/build.sh --test-filter watchdog
 | [Benchmark — Baseline Capture](#test_baseline_capturecpp--17-tests) | 1 | 17 | Metric accumulation, per-class breakdown with class names, multi-scenario insertion order, JSON round-trip (write + load + full field verification), latency content fidelity, tracking metrics (MOTP bounds, ID switches, fragmentations), empty/nonexistent/duplicate scenarios, malformed/wrong-schema JSON, state preservation on load failure |
 | [Benchmark — Baseline Comparator](#test_baseline_comparatorcpp--21-tests) | 1 | 21 | Regression detection (recall/precision/mAP/MOTA/MOTP/latency), configurable thresholds, zero-baseline skip, missing scenario detection, boundary tests, latency defensive paths, format rendering, partial failure |
 | Benchmark — Dashboard Renderer | 7 | 29 | Baseline loading (valid/missing/invalid/no-scenarios), scenario comparison (improvement/regression/boundary/zero-skip/missing/latency-string), PR comment rendering (sections/vacuous-warning/missing), full report rendering (detail/missing/skipped), top-changes ranking (higher/lower-is-better/skipped), latency deserialization, CLI main |
-| **Total** | **107 C++ + 5 shell + 1 Python** | **2200 (no SDK, 8 Cosys-SDK tests skipped) / 2208 (+SDK) + 42 + 29 + 250+** | Current PR: Issue #824 Fix A (occupancy-grid inflation flood-guard) +3 tests — new `Issue824FloodGuard` suite in `test_dstar_lite_planner.cpp` (now 115) covers the optional cap and planning around a large single-track obstacle. `ctest -N --test-dir build` reports **2200** (no SDK, live SSOT) / **2208** (+SDK). Previous PR (#821 Phase 1): +3 `Issue821PlannerDiag` tests. For earlier deltas see PROGRESS.md. |
+| **Total** | **107 C++ + 5 shell + 1 Python** | **2204 (no SDK) / 2212 (+SDK) + 42 + 29 + 250+** | Includes the three `Issue824FloodGuard` cases and the four `Issue826VelocityGate` cases. Use `ctest -N --test-dir build` for the configured count. |
 
 ---
 
@@ -555,7 +555,7 @@ solver. These are shared infrastructure used by ByteTrackTracker.
 
 ---
 
-### test_fusion_engine.cpp — 90 tests
+### test_fusion_engine.cpp — 101 tests
 
 **What it tests:** CameraOnlyFusionEngine, UKFFusionEngine (per-object UKF with radar),
 IFusionEngine factory, altitude gate, ground filter, dormant re-identification (Issue #237),

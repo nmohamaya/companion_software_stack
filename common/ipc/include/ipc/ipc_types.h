@@ -63,6 +63,12 @@ enum class ObjectClass : uint8_t {
     GEOMETRIC_OBSTACLE = 8,
 };
 
+enum class ObstacleVelocityQuality : uint16_t {
+    UNSPECIFIED = 0,
+    RELIABLE    = 1,
+    UNCERTAIN   = 2,
+};
+
 struct DetectedObject {
     uint32_t    track_id;
     ObjectClass class_id;
@@ -73,10 +79,12 @@ struct DetectedObject {
     float       bbox_x, bbox_y, bbox_w, bbox_h;      // image-space
     bool        has_camera;
     bool        has_radar;
-    float       estimated_radius_m;  // back-projected obstacle radius (0 = unknown)
-    float       estimated_height_m;  // back-projected obstacle height (0 = unknown)
-    uint32_t    radar_update_count;  // number of radar updates received
-    float       depth_confidence;    // depth estimation quality [0.0=guess, 1.0=radar]
+    // Uses the former padding before the radius. Unspecified retains legacy prediction.
+    ObstacleVelocityQuality velocity_quality = ObstacleVelocityQuality::UNSPECIFIED;
+    float                   estimated_radius_m;  // back-projected obstacle radius (0 = unknown)
+    float                   estimated_height_m;  // back-projected obstacle height (0 = unknown)
+    uint32_t                radar_update_count;  // number of radar updates received
+    float                   depth_confidence;    // depth estimation quality [0.0=guess, 1.0=radar]
 
     [[nodiscard]] bool validate() const {
         return std::isfinite(confidence) && confidence >= 0.0f && confidence <= 1.0f &&
@@ -89,6 +97,9 @@ struct DetectedObject {
                depth_confidence <= 1.0f;
     }
 };
+
+static_assert(sizeof(DetectedObject) == 76 && offsetof(DetectedObject, estimated_radius_m) == 60,
+              "DetectedObject IPC layout must stay compatible");
 
 struct DetectedObjectList {
     uint64_t       timestamp_ns;

@@ -838,7 +838,8 @@ public:
             // from the current position to the predicted position at
             // prediction_dt_s in the future.  This gives D* Lite early
             // awareness of where dynamic obstacles WILL BE.
-            if (prediction_enabled_ && prediction_dt_s_ > 0.0f) {
+            if (prediction_enabled_ && prediction_dt_s_ > 0.0f &&
+                obj.velocity_quality != drone::ipc::ObstacleVelocityQuality::UNCERTAIN) {
                 const float vx = obj.velocity_x;
                 const float vy = obj.velocity_y;
                 const float vz = obj.velocity_z;

@@ -3413,3 +3413,21 @@ the first commit. Bug C — CI ThreadSanitizer leg on PR #782.
 **Also fixed:** the mislabelled `dynamic=` field in the `[D*Lite] No path` log (PR #822 printed the dynamic count under `occupied=` and `dynamic − static` under `dynamic=`).
 
 **Found by:** capture-harness bad-run + `[PlannerDiag]`/`[Grid]` instrumentation (observability-before-remediation). **Prevention:** the `radius_clamped=` counter in the `[Grid]` run-report surfaces the guard firing so this bug class cannot silently recur.
+
+---
+
+### Fix #826 — Spurious LiDAR-cluster velocities flood & seal the planning grid (Issue #826)
+
+**Date:** 2026-07-14
+**Severity:** High — denial-of-navigation (mission stall) on the Cosys-AirSim LiDAR scenario. Distinct root from #824.
+**Files:** `process2_perception/include/perception/ukf_fusion_engine.h`, `process2_perception/src/ukf_fusion_engine.cpp`, `process2_perception/src/main.cpp`, `config/default.json`.
+
+**Symptom & how it was found.** On `cosys_static` (scenario 30, Cosys-AirSim/UE5, run with `--gui`), the drone took off but moved erratically, never rounded the obstacle course (reached only waypoint 2/3), returned near start, hovered, and landed — user-observed and telemetry-confirmed: `[D*Lite] No path` = **932 ticks**, `dynamic(peak)=8013`, `static(peak)=500` (= `max_static_cells` cap), `predictions(peak)=34980`, 10× `NAVIGATE_UNSTUCK`. The #824 radius flood-guard (Fix A) **fired** (`radius_clamped=89`) but did not help.
+
+**Root cause.** `CosysRadar` is LiDAR-as-radar (8192 pts/scan → 268–463 clusters → ~53 objects vs **9 real obstacles**). On a *static* scene, ~90% of these clusters carried spurious velocities > 0.5 m/s (cluster-association jitter, not real motion). The occupancy grid's velocity-based prediction inflation (`occupancy_grid_3d.h`, Issue #256) fires for any object with speed > 0.5 m/s, walking a `prediction_dt_s=2 s` swath (up to 200 cell-steps) and inflating a disk at each — ~31 predicting objects/tick, each spraying a swath → the grid floods and seals. The velocity was *unreliable at the source*: the emit path (`fused.velocity_3d = ukf.velocity()`) copied the raw UKF state velocity with no reliability check.
+
+**Fix.** Fusion publishes the original velocity and marks it uncertain when the largest UKF velocity variance exceeds `velocity_reliability_max_cov`. The occupancy grid retains the current obstacle footprint and skips speculative inflation for uncertain velocities. Reactive avoidance still receives measured closing motion. The `[VelGate]` counters report estimates gated and considered. See DR-059.
+
+**Scope.** Fixes **Driver 2** (spurious-velocity prediction inflation — dominant). **Driver 1** (LiDAR over-clustering: 268–463 → ~53 objects vs 9) is a separate root, assessed after this validates.
+
+**Found by:** Cosys `--gui` validation of #824 Fix A (which fired but was insufficient) + `[Grid]`/`[D*Lite]` telemetry. **Prevention:** the `[VelGate]` canary surfaces the gated fraction per run so a regression is visible; The `Issue826VelocityGate` suite covers the closing-track regression.

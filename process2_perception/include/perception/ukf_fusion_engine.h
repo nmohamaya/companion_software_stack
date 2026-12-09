@@ -94,9 +94,21 @@ struct RadarNoiseConfig {
     // false-accept (keep the obstacle).  Clamped [0, 0.35] at config load.
     float attitude_uncertainty_rad = 0.02f;
 
+    // Issue #826: the occupancy grid skips prediction when the largest UKF
+    // velocity variance exceeds this threshold in (m/s)². Zero disables the gate.
+    float velocity_reliability_max_cov = 2.0f;
+
     /// Apply sign convention to raw azimuth. Inlined for hot-path use.
     [[nodiscard]] float az_sign(float raw_azimuth_rad) const {
         return negate_azimuth ? -raw_azimuth_rad : raw_azimuth_rad;
+    }
+
+    /// Issue #826 — true iff the estimated velocity is reliable enough to emit
+    /// (false ⇒ the caller zeroes it). `max_vel_var` is the max diagonal of the
+    /// velocity covariance block; reliable when `<= velocity_reliability_max_cov`.
+    /// A threshold of 0 disables the gate (always reliable ⇒ callers emit raw).
+    [[nodiscard]] bool velocity_reliable(float max_vel_var) const {
+        return velocity_reliability_max_cov <= 0.0f || max_vel_var <= velocity_reliability_max_cov;
     }
 };
 
@@ -156,6 +168,13 @@ public:
 
     /// Get position covariance (upper-left 3×3 of P).
     [[nodiscard]] Eigen::Matrix3f position_covariance() const;
+
+    /// Get velocity covariance (lower-right 3×3 of P, state indices 3..5).
+    /// Issue #826 — the reliability signal for the emitted velocity: an immature
+    /// or noisy track (e.g. a jittery LiDAR cluster) keeps a high velocity
+    /// covariance, so gating the emitted velocity on this stops noise from driving
+    /// the planner's speculative prediction inflation.
+    [[nodiscard]] Eigen::Matrix3f velocity_covariance() const;
 
     /// Access radar noise matrix for gating computations.
     [[nodiscard]] const RadarMeasMat& radar_noise() const { return R_radar_; }
@@ -306,6 +325,12 @@ public:
         return max_attitude_correction_mm_.load(std::memory_order_relaxed);
     }
 
+    /// Count velocity estimates excluded from grid prediction and all estimates evaluated.
+    [[nodiscard]] uint64_t velocity_gated_count() const noexcept { return velocity_gated_count_; }
+    [[nodiscard]] uint64_t velocity_considered_count() const noexcept {
+        return velocity_considered_count_;
+    }
+
     /// Issue #816 — attitude-aware ground gate.  Returns true if a radar return
     /// at (range, RAW sensor azimuth, elevation) should be suppressed as a
     /// ground return, given the current pose (`set_drone_pose`) + altitude.
@@ -333,6 +358,12 @@ private:
     float drone_up_{0.0f};
     float drone_yaw_{0.0f};  // derived from the quaternion (yaw-only consumers)
     bool  has_pose_{false};
+
+    // Accessed on the fusion thread.
+    uint64_t velocity_gated_count_{0};
+    uint64_t velocity_considered_count_{0};
+
+    [[nodiscard]] bool velocity_reliable(const ObjectUKF& ukf);
     // Issue #816 — full body→world orientation.  Stored as a quaternion so the
     // ground gate can compute a return's true world altitude under any attitude
     // (not just yaw).  Identity until the first pose arrives.

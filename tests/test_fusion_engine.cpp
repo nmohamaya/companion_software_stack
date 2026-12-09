@@ -7,6 +7,8 @@
 #include "perception/ifusion_engine.h"
 #include "perception/kalman_tracker.h"
 #include "perception/ukf_fusion_engine.h"
+#include "planner/obstacle_avoider_3d.h"
+#include "planner/occupancy_grid_3d.h"
 #include "util/config.h"
 #include "util/sensor_geometry.h"
 
@@ -3063,4 +3065,133 @@ TEST(RadarGroundGateAttitude, InstrumentationCanaryFlipsUnderPitch) {
     EXPECT_GT(engine.ground_gate_attitude_flips(), 0u)
         << "the canary MUST fire — some naive verdicts differ from attitude-aware";
     EXPECT_GT(engine.max_attitude_correction_mm(), 0u);
+}
+
+// ─── Issue #826 — velocity-reliability gate ──────────────────────────────────
+// Spurious velocities from jittery/immature tracks (e.g. LiDAR clusters on a
+// static scene) drove the planner's prediction inflation and sealed the grid
+// (Cosys scenario 30). Fusion marks an uncertain estimate for the grid and
+// preserves its velocity for reactive avoidance.
+
+TEST(Issue826VelocityGate, ReliableGateLogic) {
+    RadarNoiseConfig cfg;
+    cfg.velocity_reliability_max_cov = 2.0f;
+    EXPECT_TRUE(cfg.velocity_reliable(0.0f));    // certain → reliable
+    EXPECT_TRUE(cfg.velocity_reliable(2.0f));    // at threshold → reliable
+    EXPECT_FALSE(cfg.velocity_reliable(2.5f));   // above threshold → gated
+    cfg.velocity_reliability_max_cov = 0.0f;     // disabled
+    EXPECT_TRUE(cfg.velocity_reliable(1.0e6f));  // always reliable when disabled
+}
+
+TEST(Issue826VelocityGate, FreshTrackVelocityIsGated) {
+    // A fresh UKF track's velocity covariance = P_init (50·I) >> the 2.0 threshold,
+    // so its velocity is marked uncertain for grid prediction.
+    RadarNoiseConfig cfg;  // default velocity_reliability_max_cov = 2.0
+    UKFFusionEngine  engine(make_test_calib(), cfg, false);
+
+    TrackedObject trk;
+    trk.track_id     = 1;
+    trk.class_id     = ObjectClass::PERSON;
+    trk.confidence   = 0.9f;
+    trk.position_2d  = {320.0f, 240.0f};
+    trk.bbox_w       = 30.0f;
+    trk.bbox_h       = 60.0f;
+    trk.velocity_2d  = {5.0f, 3.0f};  // apparent image motion
+    trk.timestamp_ns = 1000;
+
+    TrackedObjectList tracked;
+    tracked.timestamp_ns   = 1000;
+    tracked.frame_sequence = 1;
+    tracked.objects.push_back(trk);
+
+    auto result = engine.fuse(tracked);
+    ASSERT_EQ(result.objects.size(), 1u);
+    EXPECT_GT(engine.velocity_gated_count(), 0u);
+    EXPECT_FALSE(result.objects[0].velocity_reliable);
+}
+
+TEST(Issue826VelocityGate, DisabledEmitsRawVelocity) {
+    // With the gate disabled (0), the fresh velocity remains eligible for prediction.
+    RadarNoiseConfig cfg;
+    cfg.velocity_reliability_max_cov = 0.0f;  // disabled
+    UKFFusionEngine engine(make_test_calib(), cfg, false);
+
+    TrackedObject trk;
+    trk.track_id     = 1;
+    trk.class_id     = ObjectClass::PERSON;
+    trk.confidence   = 0.9f;
+    trk.position_2d  = {320.0f, 240.0f};
+    trk.bbox_w       = 30.0f;
+    trk.bbox_h       = 60.0f;
+    trk.velocity_2d  = {5.0f, 3.0f};
+    trk.timestamp_ns = 1000;
+
+    TrackedObjectList tracked;
+    tracked.timestamp_ns   = 1000;
+    tracked.frame_sequence = 1;
+    tracked.objects.push_back(trk);
+
+    auto result = engine.fuse(tracked);
+    ASSERT_EQ(result.objects.size(), 1u);
+    EXPECT_EQ(engine.velocity_gated_count(), 0u);  // gate never fires when disabled
+    EXPECT_TRUE(result.objects[0].velocity_reliable);
+}
+
+TEST(Issue826VelocityGate, ClosingRadarTrackStillTriggersReactiveAvoidance) {
+    RadarNoiseConfig cfg;
+    cfg.orphan_init_hits          = 1;
+    cfg.radar_only_promotion_hits = 1;
+    UKFFusionEngine engine(make_test_calib(), cfg, true, 5.0f, 32);
+    engine.set_drone_altitude(5.0f);
+    engine.set_drone_pose(0.0f, 0.0f, 5.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+
+    drone::ipc::RadarDetectionList radar{};
+    radar.timestamp_ns   = 1000;
+    radar.num_detections = 1;
+    radar.detections[0]  = make_radar_det(12.0f, 0.0f, 0.0f, -6.0f);
+    engine.set_radar_detections(radar);
+    TrackedObjectList empty;
+    empty.timestamp_ns = radar.timestamp_ns;
+    const auto fused   = engine.fuse(empty);
+    ASSERT_EQ(fused.objects.size(), 1u);
+    const auto& track = fused.objects[0];
+    ASSERT_FALSE(track.velocity_reliable);
+    ASSERT_NEAR(track.velocity_3d.x(), -6.0f, 0.01f);
+    ASSERT_FALSE(track.in_world_frame);
+
+    drone::ipc::Pose pose{};
+    pose.translation[2] = 5.0f;
+    drone::ipc::DetectedObjectList objects{};
+    objects.timestamp_ns = drone::util::get_clock().now_ns();
+    objects.num_objects  = 1;
+    auto& object         = objects.objects[0];
+    object.position_x    = track.position_3d.x();
+    object.position_y    = track.position_3d.y();
+    // Level vehicle. Apply the same body-down to world-up conversion as P2.
+    object.position_z       = static_cast<float>(pose.translation[2]) - track.position_3d.z();
+    object.velocity_x       = track.velocity_3d.x();
+    object.velocity_y       = track.velocity_3d.y();
+    object.velocity_z       = -track.velocity_3d.z();
+    object.confidence       = track.confidence;
+    object.velocity_quality = drone::ipc::ObstacleVelocityQuality::UNCERTAIN;
+    ASSERT_GT(object.position_x, 10.0f);
+
+    drone::planner::ObstacleAvoider3DConfig avoid_config;
+    avoid_config.influence_radius_m = 10.0f;
+    avoid_config.prediction_dt_s    = 1.0f;
+    avoid_config.repulsive_gain     = 2.0f;
+    drone::planner::ObstacleAvoider3D avoider(avoid_config);
+    drone::ipc::TrajectoryCmd         cmd{};
+    cmd.valid = true;
+    EXPECT_LT(avoider.avoid(cmd, pose, objects).velocity_x, -0.05f);
+
+    // The grid keeps the observed footprint and suppresses only its prediction.
+    drone::planner::OccupancyGrid3D grid(1.0f, 20.0f, 1.0f);
+    grid.update_from_objects(objects, pose);
+    EXPECT_TRUE(grid.is_occupied({12, 0, 5}));
+    EXPECT_FALSE(grid.is_occupied({6, 0, 5}));
+
+    object.velocity_quality = drone::ipc::ObstacleVelocityQuality::RELIABLE;
+    grid.update_from_objects(objects, pose);
+    EXPECT_TRUE(grid.is_occupied({6, 0, 5}));
 }
