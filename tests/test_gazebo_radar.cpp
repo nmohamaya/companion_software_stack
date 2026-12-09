@@ -321,6 +321,23 @@ TEST(GazeboRadarGroundGate, MountCompensationTiltsRayIntoBodyFrame) {
     EXPECT_NEAR(el_i, -0.2f, 1e-5f);
 }
 
+TEST(GazeboRadarGroundGate, MountAngleNormalizationPreservesRayOrientation) {
+    using Radar         = drone::hal::GazeboRadarBackend;
+    constexpr float kPi = 3.14159265358979323846f;
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(-0.087f), -0.087f);
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(kPi), kPi);
+    EXPECT_FLOAT_EQ(Radar::normalize_mount_angle_rad(-kPi), -kPi);
+
+    const auto wrapped_mount =
+        drone::util::quat_from_rpy(0.0f, 0.0f, Radar::normalize_mount_angle_rad(1.5f * kPi));
+    const auto canonical_mount          = drone::util::quat_from_rpy(0.0f, 0.0f, -0.5f * kPi);
+    const auto [wrapped_az, wrapped_el] = Radar::sensor_to_body_angles(0.2f, -0.1f, wrapped_mount);
+    const auto [canonical_az, canonical_el] = Radar::sensor_to_body_angles(0.2f, -0.1f,
+                                                                           canonical_mount);
+    EXPECT_NEAR(wrapped_az, canonical_az, 1e-5f);
+    EXPECT_NEAR(wrapped_el, canonical_el, 1e-5f);
+}
+
 TEST(GazeboRadarGroundGate, RealObstacleKeptAcrossPitchSweep) {
     // THE safety property at the HAL layer: a real 1.7 m obstacle at 15 m,
     // pitch swept ±25° (beyond the airframe envelope) — the gate must NEVER

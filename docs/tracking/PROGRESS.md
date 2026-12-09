@@ -4366,10 +4366,6 @@ regression coverage for exit propagation and later-job execution after failure.
 
 ---
 
-*Last updated after Improvement #120 (Issue #824 Fix A — occupancy-grid inflation flood-guard). See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*
-
----
-
 ### Improvement #121 — Velocity-reliability gate at the fusion source (Issue #826, Cosys LiDAR flood)
 
 **Date:** 2026-07-14
@@ -4383,3 +4379,21 @@ regression coverage for exit propagation and later-job execution after failure.
 - `tests/test_fusion_engine.cpp` — `Issue826VelocityGate` covers the threshold, the disabled gate and reactive avoidance of an uncertain closing track.
 
 **What/Why:** On the Cosys-AirSim LiDAR scenario the drone took off but moved erratically, never rounded the obstacle course, and hovered/landed near start (user-observed). Telemetry: `dynamic=8013`, `static`-cap saturated, **932 no-path** ticks — the grid was *sealed*. Root: ~90% of the "static" LiDAR clusters carried spurious velocities (> 0.5 m/s) from cluster-association jitter, and the planner's velocity-prediction inflation (#256) sprayed a 2 s swath per object, flooding the grid. The #824 radius flood-guard fired but couldn't help — this is a *velocity/count* flood, not a *radius* one. Fusion supplies its velocity quality through `DetectedObject`. The grid uses the quality to skip speculative inflation while the avoider retains the measured velocity. **No grid backstop** — deliberately, so the next Cosys run's `predictions`/`dynamic` telemetry directly measures whether the root fix worked (a backstop would mask it). Fixes **Driver 2** (dominant); **Driver 1** (LiDAR over-clustering, 268–463 clusters → ~53 objects vs 9 real) is assessed after this validates. See DR-059; BUG_FIXES Fix #826. Counts SSOT in [tests/TESTS.md](../../tests/TESTS.md).
+
+---
+
+### Improvement #122 — #816 attitude-gate review follow-ups: mount-angle normalization and DR-057 hardening (PR #819 review)
+
+**Date:** 2026-07-14
+**Category:** Perception / HAL — safety hardening + design-rationale audit trail (review follow-up on the merged #816 PRs #818/#819)
+**Files Modified:**
+- `common/hal/include/hal/gazebo_radar.h` normalizes finite mount angles modulo 2π and warns when a configured angle is outside the canonical interval. Nonfinite inputs use the per-axis default.
+- `process2_perception/src/ukf_fusion_engine.cpp` — **Minor 4:** documented that the fusion ground-filter outer guard checks only `has_altitude_` (not `has_pose_`); harmless because `is_ground_return()` re-checks both internally and fail-safe KEEPs when either is missing (pose lives at the single authoritative point inside the gate).
+- `docs/tracking/DESIGN_RATIONALE.md` (DR-057) — **P2 (binding):** added a **BINDING pre-hardware gate** — `attitude_uncertainty_rad` MUST be re-derived from *measured* VIO attitude error (p99 residual) before the first hardware flight that arms with the gate active; the 0.02 default is Gazebo-ground-truth-calibrated and too-small-a-margin silently reintroduces the exact P1 obstacle-suppression #816 fixed. Lean conservative (≥ measured p99). **Minor 1:** noted the gate composes mount **rotation** only, not the lever-arm **translation** (≤0.1 m on x500, dominated by the margin) — revisit if a future airframe booms the radar far from the CG. **Minor 2:** noted the `ground_gate_attitude_flips` canary conflates the rotation and the margin's near-band KEEP, so it slightly over-attributes to attitude (observability-only, drives no control).
+- `tests/test_gazebo_radar.cpp` verifies that equivalent yaw values produce the same rotated ray.
+
+**What/Why:** Follow-up on the merged #816 attitude-gate review. The mount warning surfaces configuration mistakes while normalization preserves the configured orientation. The DR-057 additions convert an *implied* "tune the margin on hardware" into a *binding* merge/flight gate and record two known-and-accepted approximations (rotation-only, canary conflation) so they can't be mistaken for oversights. Test count SSOT in [tests/TESTS.md](../../tests/TESTS.md).
+
+---
+
+*Last updated after Improvement #122. See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*

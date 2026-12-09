@@ -80,9 +80,25 @@ public:
         // Issue #816 PR2 — the HAL owns the sensor→body mount rotation: emitted
         // az/el are BODY-frame (mount-compensated), so no downstream consumer
         // needs to know the extrinsics.  x500_companion lidar: pitch −0.087.
-        const float mr    = cfg.get<float>(section + drone::cfg_key::hal::MOUNT_ROLL_RAD, 0.0f);
-        const float mp    = cfg.get<float>(section + drone::cfg_key::hal::MOUNT_PITCH_RAD, -0.087f);
-        const float my    = cfg.get<float>(section + drone::cfg_key::hal::MOUNT_YAW_RAD, 0.0f);
+        //
+        const auto read_mount_rad = [&](const char* name, float default_rad) {
+            const float raw = cfg.get<float>(section + name, default_rad);
+            if (!std::isfinite(raw)) {
+                DRONE_LOG_WARN("[GazeboRadar] {}={} rad is nonfinite, using default {} rad", name,
+                               raw, default_rad);
+                return default_rad;
+            }
+            const float normalized = normalize_mount_angle_rad(raw);
+            if (normalized != raw) {
+                DRONE_LOG_WARN("[GazeboRadar] {}={} rad is outside [-pi,pi], using equivalent "
+                               "angle {} rad. Verify the configured value.",
+                               name, raw, normalized);
+            }
+            return normalized;
+        };
+        const float mr    = read_mount_rad(drone::cfg_key::hal::MOUNT_ROLL_RAD, 0.0f);
+        const float mp    = read_mount_rad(drone::cfg_key::hal::MOUNT_PITCH_RAD, -0.087f);
+        const float my    = read_mount_rad(drone::cfg_key::hal::MOUNT_YAW_RAD, 0.0f);
         sensor_to_body_q_ = drone::util::quat_from_rpy(mr, mp, my);
         // Widen the post-noise angle clamps by the mount's TOTAL rotation
         // angle (PR #819 review): a general 3D mount couples roll/pitch/yaw
@@ -237,6 +253,15 @@ public:
         const float           az_b  = std::atan2(dir_b.y(), dir_b.x());
         const float           el_b  = std::asin(std::clamp(dir_b.z(), -1.0f, 1.0f));
         return {az_b, el_b};
+    }
+
+    /// Return the equivalent angle for a finite input in canonical radians.
+    [[nodiscard]] static float normalize_mount_angle_rad(float raw) {
+        constexpr double kPiRad = 3.14159265358979323846;
+        if (std::abs(raw) <= static_cast<float>(kPiRad)) {
+            return raw;
+        }
+        return static_cast<float>(std::remainder(static_cast<double>(raw), 2.0 * kPiRad));
     }
 
     /// Issue #816 — attitude-aware HAL ground gate (shares the math with the
