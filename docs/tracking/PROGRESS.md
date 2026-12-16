@@ -1398,6 +1398,17 @@ All call sites fixed to properly handle return values:
 
 ## Phase 11 — Process & Thread Watchdog (Epic #88)
 
+### 2026-12-16 — Independent planner-stall fallback (Issue #850)
+
+Comms now expires planner setpoints using their source timestamp, then requests
+the flight controller's native Hold mode. The planner refreshes zero-velocity
+commands during armed LOITER so a normal pause stays resumable.
+
+The implementation spans the comms heartbeat and transmit loop, the planner's
+LOITER tick, and the trajectory-age configuration. The comms and mission-state
+tests cover the deadline, command precedence, and pause behavior.
+
+
 ### Improvement #24 — ThreadHeartbeat + ThreadWatchdog Library (Issue #89, PR #94)
 
 **Date:** 2026-03-04  

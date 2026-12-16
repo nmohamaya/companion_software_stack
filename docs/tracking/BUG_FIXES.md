@@ -1735,6 +1735,23 @@ The same JSON array is also stored as a `std::vector<StaticObstacleRecord>` for 
 
 ---
 
+### 2026-12-16 — Planner stall left comms replaying velocity (Issue #850)
+
+| Field | Detail |
+|-------|--------|
+| Severity | High |
+| Affected code | `process5_comms/src/main.cpp`, `process4_mission_planner/include/planner/mission_state_tick.h` |
+| Found by | December supervision audit and the planner-stall report in issue #850 |
+
+The planner consumed its own stall event. A blocked loop could therefore miss
+the event while comms replayed its last velocity for up to five seconds.
+Stopping the planning process during Offboard flight exercises this path.
+
+Comms now uses the producer timestamp to expire the trajectory and request
+native Hold. The diagnostic log includes `FC accepted Hold` on acceptance.
+A responsive planner continues to send zero velocity in armed LOITER so an
+ordinary mission pause can resume.
+
 ### Fix #18 — Fault Flags Never Logged on Escalation
 
 **Date:** 2026-03-08
