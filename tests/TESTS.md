@@ -1440,7 +1440,7 @@ Path planner and obstacle avoider tests removed in Issue #207 (covered by
 
 **Key files under test:** `slam/imu_preintegrator.h`, `imu_preintegrator.cpp`
 
-### test_vio_backend.cpp — 15 tests
+### test_vio_backend.cpp — 17 tests
 
 **What it tests:** `IVIOBackend` and `SimulatedVIOBackend` — full VIO pipeline and health state machine.
 
@@ -1449,6 +1449,7 @@ Path planner and obstacle avoider tests removed in Issue #207 (covered by
 | `VIOBackendTest` | 13 | Frame processing, INITIALIZING→NOMINAL health transition, valid pose, IMU consumption, zero-IMU fallback, frame_id propagation, feature/match counts, advancing trajectory, timing recorded, factory create/throw, invalid frame dimensions |
 | `VIOHealthTest` | 1 | Health enum name strings |
 | `VIOErrorTest` | 1 | `VIOError::to_string()` format |
+| `PoseHandoffTest` | 2 | First valid pose, repeated publication with the source timestamp, independent health snapshots, and consistent fields during concurrent writes |
 
 **Key files under test:** `slam/ivio_backend.h`, `slam/vio_types.h`
 
@@ -1456,13 +1457,13 @@ Path planner and obstacle avoider tests removed in Issue #207 (covered by
 
 ## Utility — Triple Buffer
 
-### test_triple_buffer.cpp — 10 tests
+### test_triple_buffer.cpp — 11 tests
 
 **What it tests:** `TripleBuffer<T>` lock-free latest-value handoff between producer and consumer threads.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `TripleBufferTest` | 10 | Default construction, single write/read, multiple writes (reader gets latest), no-new-data returns false, concurrent producer-consumer stress, move-only types, large payloads, write-never-blocks guarantee, atomic CAS correctness (no torn reads) |
+| `TripleBufferTest` | 11 | Default construction, single write/read, multiple writes (reader gets latest), no-new-data returns false, concurrent producer-consumer stress, move-only types, large payloads, write-never-blocks guarantee, atomic CAS correctness, and writes during a deliberately blocked consumer copy |
 
 **Key files under test:** `util/triple_buffer.h`
 

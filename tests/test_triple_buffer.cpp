@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -224,4 +225,66 @@ TEST(TripleBufferTest, HighContentionStress) {
     EXPECT_GT(consumer_reads.load(), 0u);
     // Producer must have written many values
     EXPECT_GT(buf.write_count(), 100u);
+}
+
+namespace {
+
+struct ReadGate {
+    std::promise<void> entered;
+    std::future<void>  writes_finished;
+};
+
+struct SlowReadPayload {
+    int       first = 0;
+    int       last  = 0;
+    ReadGate* gate  = nullptr;
+
+    SlowReadPayload() = default;
+    explicit SlowReadPayload(int value, ReadGate* read_gate = nullptr)
+        : first(value), last(value), gate(read_gate) {}
+
+    SlowReadPayload(SlowReadPayload&& other) : first(other.first) {
+        if (other.gate) {
+            auto* read_gate = other.gate;
+            read_gate->entered.set_value();
+            read_gate->writes_finished.wait();
+        }
+        last = other.last;
+    }
+
+    SlowReadPayload& operator=(SlowReadPayload&&) = default;
+};
+
+}  // namespace
+
+TEST(TripleBufferTest, ProducerCannotOverwriteSlotWhileConsumerMovesItsValue) {
+    TripleBuffer<SlowReadPayload> buffer;
+    std::promise<void>            writes_finished;
+    ReadGate                      gate;
+    gate.writes_finished = writes_finished.get_future();
+    auto read_entered    = gate.entered.get_future();
+    buffer.write(SlowReadPayload(1, &gate));
+
+    std::thread producer([&] {
+        if (read_entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready) {
+            // Rotate the write and latest slots repeatedly while the read
+            // slot is held by the consumer.
+            for (int value = 2; value <= 100; ++value) {
+                buffer.write(SlowReadPayload(value));
+            }
+        }
+        writes_finished.set_value();
+    });
+
+    auto initial = buffer.read();
+    producer.join();
+    ASSERT_TRUE(initial.has_value());
+    EXPECT_EQ(initial->first, 1);
+    EXPECT_EQ(initial->last, 1);
+    EXPECT_EQ(buffer.write_count(), 100u);
+
+    auto latest = buffer.read();
+    ASSERT_TRUE(latest.has_value());
+    EXPECT_EQ(latest->first, 100);
+    EXPECT_EQ(latest->last, 100);
 }

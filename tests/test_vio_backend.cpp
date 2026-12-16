@@ -4,11 +4,15 @@
 // and multi-frame trajectory behaviour.
 
 #include "slam/ivio_backend.h"
+#include "slam/pose_handoff.h"
 #include "slam/vio_types.h"
 #include "util/diagnostic.h"
 
+#include <atomic>
 #include <cmath>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -484,3 +488,81 @@ TEST(GazeboFullVIOTest, NameContainsTopic) {
 }
 
 #endif  // HAVE_GAZEBO
+
+TEST(PoseHandoffTest, WaitsForFirstPoseAndRetainsItsTimestampBetweenWrites) {
+    PoseHandoff handoff;
+    EXPECT_EQ(handoff.latest(), nullptr);
+    EXPECT_FALSE(handoff.read_health().has_value());
+
+    Pose pose;
+    pose.timestamp    = 1.25;
+    pose.position.x() = 3.0;
+    handoff.write(pose, VIOHealth::NOMINAL);
+
+    const Pose* first = handoff.latest();
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->position.x(), 3.0);
+    EXPECT_EQ(first->timestamp, 1.25);
+    EXPECT_EQ(handoff.latest()->timestamp, 1.25);
+    auto summary = handoff.read_health();
+    ASSERT_TRUE(summary.has_value());
+    EXPECT_EQ(summary->position.x(), 3.0);
+    EXPECT_EQ(summary->health, VIOHealth::NOMINAL);
+    EXPECT_FALSE(handoff.read_health().has_value());
+
+    pose.timestamp = 1.5;
+    handoff.write(pose, VIOHealth::NOMINAL);
+    pose.timestamp = 1.75;
+    handoff.write(pose, VIOHealth::NOMINAL);
+    EXPECT_EQ(handoff.latest()->timestamp, 1.75);
+}
+
+TEST(PoseHandoffTest, ConcurrentWritesKeepPoseFieldsFromOneFrame) {
+    PoseHandoff        handoff;
+    constexpr uint32_t frame_count = 20000;
+    std::promise<void> first_written;
+    std::promise<void> first_read;
+    auto               first_written_signal = first_written.get_future();
+    auto               first_read_signal    = first_read.get_future();
+    std::atomic<bool>  done{false};
+
+    std::thread producer([&] {
+        for (uint32_t frame = 1; frame <= frame_count; ++frame) {
+            Pose pose;
+            pose.timestamp = frame;
+            pose.position.setConstant(frame);
+            pose.orientation.coeffs().setConstant(frame);
+            pose.covariance.setConstant(frame);
+            pose.quality = frame;
+            handoff.write(pose, VIOHealth::NOMINAL);
+            if (frame == 1) {
+                first_written.set_value();
+                first_read_signal.wait();
+            }
+        }
+        done.store(true, std::memory_order_release);
+    });
+
+    first_written_signal.wait();
+    double last_frame = 0.0;
+    auto   check      = [&] {
+        if (const Pose* pose = handoff.latest()) {
+            const double frame = pose->timestamp;
+            EXPECT_GE(frame, last_frame);
+            EXPECT_EQ(pose->quality, frame);
+            EXPECT_TRUE((pose->position.array() == frame).all());
+            EXPECT_TRUE((pose->orientation.coeffs().array() == frame).all());
+            EXPECT_TRUE((pose->covariance.array() == frame).all());
+            last_frame = frame;
+        }
+    };
+    check();
+    EXPECT_EQ(last_frame, 1.0);
+    first_read.set_value();
+    do {
+        check();
+    } while (!done.load(std::memory_order_acquire));
+    producer.join();
+    check();
+    EXPECT_EQ(last_frame, frame_count);
+}
