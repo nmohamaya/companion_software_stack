@@ -214,6 +214,20 @@ private:
 };
 ```
 
+#### Planner trajectory timeout in comms
+
+Comms stops forwarding velocity when the last successful planner setpoint reaches
+`comms.trajectory_max_age_ms` (1,000 ms by default), using the monotonic timestamp
+from the producer. Comms requests the flight controller's native Hold mode
+independently of the planner and retries rejected requests. A resumed or restarted
+planner cannot resume motion through trajectory messages alone. Accepted LAND,
+RTL or disarm commands supersede the fallback. A successful new arm clears it and
+requires a trajectory produced after that arm request.
+
+The planner still records its watchdog fault and runs its existing escalation
+when its loop is responsive. The flight controller retains its own failsafes if
+comms or the link fails.
+
 #### ThreadWatchdog (one per process)
 
 ```cpp

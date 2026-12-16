@@ -316,6 +316,7 @@
     },
 
     "comms": {
+        "trajectory_max_age_ms": 1000,
         "mavlink": {
             "backend": "simulated",
             "serial_port": "/dev/ttyTHS1",

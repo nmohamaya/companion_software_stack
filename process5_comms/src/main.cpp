@@ -121,50 +121,21 @@ static void fc_rx_thread(drone::hal::IFCLink& fc, drone::ipc::IPublisher<drone::
 // inside SimpleFlight's 60 ms api_goal_timeout window.
 static void fc_tx_thread(drone::hal::IFCLink&                                fc,
                          drone::ipc::ISubscriber<drone::ipc::TrajectoryCmd>& traj_sub,
-                         drone::ipc::ISubscriber<drone::ipc::FCCommand>&     cmd_sub) {
+                         drone::ipc::ISubscriber<drone::ipc::FCCommand>&     cmd_sub,
+                         std::chrono::milliseconds                           trajectory_max_age) {
     set_thread_params("fc_tx", 0, SCHED_OTHER, 0);
     DRONE_LOG_INFO("[Comms] fc_tx thread started using {}", fc.name());
 
     auto hb = drone::util::ScopedHeartbeat("fc_tx", true);
 
-    uint64_t last_cmd_seq    = 0;  // dedup FC commands by sequence_id
-    uint64_t last_traj_ts    = 0;  // dedup trajectory commands by timestamp
-    uint64_t send_fail_count = 0;
-    uint64_t traj_send_fail  = 0;
+    uint64_t          last_cmd_seq    = 0;
+    uint64_t          send_fail_count = 0;
+    uint64_t          traj_send_fail  = 0;
+    uint64_t          hold_fail_count = 0;
+    constexpr uint8_t hold_mode       = 0;  // IFCLink: PX4 Hold / Cosys hover
 
-    // ── Issue #645 — SimpleFlight 60 ms api_goal_timeout heartbeat ─────────
-    // Cosys SimpleFlight (`OffboardApi.hpp`) prints "API call was not received,
-    // entering hover mode for safety" and seizes control whenever no API call
-    // arrives within 60 ms.  Mission planner ticks at ~10 Hz (100 ms) and
-    // republishes only on new commands, so without a heartbeat the
-    // simulator's safety hover engages constantly — drone ignores our
-    // commands and clips obstacles.  Cache the last successful trajectory and
-    // re-send it when ≥ kHeartbeatPeriod has elapsed since the last send
-    // (gated, NOT on every tick — earlier comment was misleading).
-    // PR #651 P2 review: kMaxHeartbeatStaleMs bounds heartbeat replay to
-    // 5 s of planner silence.  Beyond that, P4 has likely silently died
-    // (process crash, deadlock, watchdog inflight); replaying a stale
-    // velocity command indefinitely could fly the drone off cliff.  At
-    // staleness > bound, suppress the heartbeat and log WARN — the
-    // operator sees the silence rather than a velocity-locked drone.
-    drone::ipc::TrajectoryCmd           last_sent_traj{};
-    bool                                have_sent_traj             = false;
-    uint64_t                            heartbeat_count            = 0;
-    uint64_t                            heartbeat_stale_skip_count = 0;
-    constexpr std::chrono::milliseconds kHeartbeatPeriod{40};
-    constexpr std::chrono::milliseconds kMaxHeartbeatStaleMs{5000};
-    // PR #684 Copilot review: track TWO timestamps so the stale-bound
-    // can fire when P4 goes silent.  `last_send` ticks forward on
-    // every successful send (heartbeat OR new trajectory) — used for
-    // the heartbeat-period gate.  `last_new_trajectory` updates ONLY
-    // when a brand-new trajectory cmd is forwarded — used for the
-    // stale-bound check.  Without this split, the previous single-
-    // timestamp design had `last_traj_send` updating on every
-    // heartbeat resend, so the 5 s stale-bound never fired even when
-    // P4 had been silent for hours.
-    const auto                            now_init      = drone::util::get_clock().now();
-    std::chrono::steady_clock::time_point last_send     = now_init;
-    std::chrono::steady_clock::time_point last_new_traj = now_init;
+    drone::comms::TrajectoryHeartbeat heartbeat(trajectory_max_age);
+    drone::ipc::TrajectoryCmd         last_sent_traj{};
 
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(hb.handle());
@@ -175,55 +146,43 @@ static void fc_tx_thread(drone::hal::IFCLink&                                fc,
             last_cmd_seq = fc_cmd.sequence_id;
             drone::util::ScopedCorrelation guard(fc_cmd.correlation_id);
             bool                           cmd_ok = true;
+            const bool permit_motion = heartbeat.permits_motion(drone::util::get_clock().now_ns());
 
             switch (fc_cmd.command) {
                 case drone::ipc::FCCommandType::ARM:
                     DRONE_LOG_INFO("[Comms] FC cmd: ARM corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok = fc.send_arm(true);
-                    // PR #651 P2 review: previously this clear was conditional
-                    // on `last_traj_ts == UINT64_MAX` (only fires after RTL/LAND
-                    // sentinel).  But ARM is the canonical "starting a new
-                    // mission" signal — pre-existing dedup state from any
-                    // prior flight must clear regardless of how the prior
-                    // flight ended.  Otherwise a rearm after a normal landing
-                    // (no RTL/LAND mode change) would carry forward the cached
-                    // trajectory and replay it as the heartbeat — flying the
-                    // drone in the prior flight's last commanded direction.
-                    DRONE_LOG_INFO("[Comms] ARM — clearing trajectory dedup "
-                                   "(prev_ts={:#x} have_sent={})",
-                                   last_traj_ts, have_sent_traj);
-                    last_traj_ts   = 0;
-                    have_sent_traj = false;
+                    // After a fallback, re-arm requires the FC to report disarmed.
+                    cmd_ok = (permit_motion || !fc.receive_state().armed) && fc.send_arm(true);
+                    if (cmd_ok) heartbeat.armed(fc_cmd.timestamp_ns);
                     break;
                 case drone::ipc::FCCommandType::DISARM:
                     DRONE_LOG_INFO("[Comms] FC cmd: DISARM corr={:#x}", fc_cmd.correlation_id);
                     cmd_ok = fc.send_arm(false);
-                    // PR #651 P2 review: DISARM didn't clear cache while ARM did.
-                    // Symmetric clear so the heartbeat doesn't replay against
-                    // a disarmed flight controller (no-op in practice but
-                    // tidy + closes the asymmetry the reviewer flagged).
-                    last_traj_ts   = 0;
-                    have_sent_traj = false;
+                    if (cmd_ok) heartbeat.suspend();
                     break;
                 case drone::ipc::FCCommandType::TAKEOFF:
                     DRONE_LOG_INFO("[Comms] FC cmd: TAKEOFF to {:.1f}m corr={:#x}", fc_cmd.param1,
                                    fc_cmd.correlation_id);
-                    cmd_ok = fc.send_takeoff(fc_cmd.param1);
+                    cmd_ok = permit_motion && fc.send_takeoff(fc_cmd.param1);
                     break;
-                case drone::ipc::FCCommandType::SET_MODE:
-                    DRONE_LOG_INFO("[Comms] FC cmd: SET_MODE {} corr={:#x}",
-                                   static_cast<int>(fc_cmd.param1), fc_cmd.correlation_id);
-                    cmd_ok = fc.send_mode(static_cast<uint8_t>(fc_cmd.param1));
+                case drone::ipc::FCCommandType::SET_MODE: {
+                    const auto mode = static_cast<uint8_t>(fc_cmd.param1);
+                    DRONE_LOG_INFO("[Comms] FC cmd: SET_MODE {} corr={:#x}", mode,
+                                   fc_cmd.correlation_id);
+                    // Mode 1 (Guided) can enable offboard motion.
+                    cmd_ok = (mode != 1 || permit_motion) && fc.send_mode(mode);
+                    if (cmd_ok && mode != 1) heartbeat.suspend();
                     break;
+                }
                 case drone::ipc::FCCommandType::RTL:
                     DRONE_LOG_INFO("[Comms] FC cmd: RTL corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok       = fc.send_mode(3);  // 3 = RTL
-                    last_traj_ts = UINT64_MAX;  // block stale trajectory from re-entering offboard
+                    cmd_ok = fc.send_mode(3);
+                    if (cmd_ok) heartbeat.suspend();
                     break;
                 case drone::ipc::FCCommandType::LAND:
                     DRONE_LOG_INFO("[Comms] FC cmd: LAND corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok       = fc.send_mode(2);  // 2 = AUTO (Hold/Land)
-                    last_traj_ts = UINT64_MAX;  // block stale trajectory from re-entering offboard
+                    cmd_ok = fc.send_mode(2);
+                    if (cmd_ok) heartbeat.suspend();
                     break;
                 default: break;
             }
@@ -236,112 +195,58 @@ static void fc_tx_thread(drone::hal::IFCLink&                                fc,
             }
         }
 
-        // ── Forward trajectory velocity commands (dedup by timestamp) ──
         drone::ipc::TrajectoryCmd cmd{};
-        bool                      sent_this_tick = false;
-        // PR #651 P2 review: the `cmd.valid` check is the producer-set
-        // intent flag; `cmd.validate()` is the wire-format check that
-        // rejects NaN/Inf in velocity/yaw fields.  Both must hold —
-        // a publisher could set valid=true but emit NaN through a
-        // float-arithmetic bug, and that NaN would have flown straight
-        // to the FC.  The caller is in P4 mission planner whose code
-        // we trust today, but the wire is a real boundary; defend it.
-        if (traj_sub.receive(cmd) && cmd.valid && cmd.validate() &&
-            cmd.timestamp_ns > last_traj_ts) {
-            last_traj_ts = cmd.timestamp_ns;
-            // TrajectoryCmd stores target_yaw in radians, and IFCLink::send_trajectory
-            // now takes yaw in radians by contract — backends convert to their native
-            // unit internally. Pass through unchanged.
+        const bool                received = traj_sub.receive(cmd);
+        auto                      now_ns   = drone::util::get_clock().now_ns();
+        if (received && cmd.valid && cmd.validate() &&
+            heartbeat.accepts(cmd.timestamp_ns, now_ns)) {
             if (fc.send_trajectory(cmd.velocity_x, cmd.velocity_y, cmd.velocity_z,
                                    cmd.target_yaw)) {
                 last_sent_traj = cmd;
-                have_sent_traj = true;
-                // PR #684 Copilot review: a NEW trajectory was received
-                // — update both timestamps.  last_send drives the
-                // heartbeat-period gate; last_new_traj resets the
-                // stale-bound (P4 is alive and producing fresh cmds).
-                const auto now_send = drone::util::get_clock().now();
-                last_send           = now_send;
-                last_new_traj       = now_send;
-                sent_this_tick      = true;
+                now_ns         = drone::util::get_clock().now_ns();
+                heartbeat.forwarded(cmd.timestamp_ns, now_ns);
             } else {
                 ++traj_send_fail;
                 if (traj_send_fail == 1 || traj_send_fail % 100 == 0) {
-                    DRONE_LOG_WARN("[Comms] Trajectory send failed (#{}) — "
-                                   "FC link may be degraded",
+                    DRONE_LOG_WARN("[Comms] Trajectory send failed (#{}); FC link may be degraded",
                                    traj_send_fail);
                 }
+                now_ns = drone::util::get_clock().now_ns();
             }
         }
 
-        // ── Heartbeat: re-send last trajectory if planner is silent ────────
-        // SimpleFlight's `api_goal_timeout` (60 ms) is shorter than the
-        // mission planner tick (~100 ms), so without a heartbeat the
-        // simulator falls back to its internal hover and ignores our
-        // commands.  See block at top of this thread for full rationale.
-        // Suppressed when last_traj_ts == UINT64_MAX (RTL/LAND mode change
-        // explicitly blocks trajectory commands from re-entering offboard).
-        // PR #651 P2 review: bounded staleness — if the planner has been
-        // silent past kMaxHeartbeatStaleMs, P4 has likely silently died
-        // (process crash, deadlock).  Replaying a stale velocity command
-        // indefinitely is unsafe; suppress + WARN so the operator sees
-        // the silence rather than a velocity-locked drone.
-        // Decision logic delegated to the testable helper so the timing +
-        // staleness rules can be exercised by test_comms_heartbeat.cpp.
-        // PR #684 Copilot review: pass two distinct durations.
-        // `since_last_send` gates the heartbeat-period throttle; updated
-        // on every successful send (heartbeat OR new traj).
-        // `since_last_new_traj` gates the stale-bound; updated ONLY on
-        // a new trajectory cmd from P4.  Heartbeat replays do not
-        // reset it, so a permanently-silent P4 will eventually trip the
-        // bound regardless of how often the heartbeat fires.
-        const auto now = drone::util::get_clock().now();
-        const auto since_last_send =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_send);
-        const auto since_last_new_traj =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_new_traj);
-        const auto action = drone::comms::evaluate_heartbeat(
-            sent_this_tick, have_sent_traj, last_traj_ts == UINT64_MAX, since_last_send,
-            since_last_new_traj, kHeartbeatPeriod, kMaxHeartbeatStaleMs);
-        switch (action) {
+        switch (heartbeat.tick(now_ns)) {
             case drone::comms::HeartbeatAction::None: break;
-            case drone::comms::HeartbeatAction::SuppressStale:
-                ++heartbeat_stale_skip_count;
-                if (heartbeat_stale_skip_count == 1 || heartbeat_stale_skip_count % 200 == 0) {
-                    DRONE_LOG_WARN("[Comms] Heartbeat suppressed — last NEW trajectory is "
-                                   "{}ms stale (>{}ms bound); P4 may have died.  "
-                                   "Total stale-skips: {}",
-                                   since_last_new_traj.count(), kMaxHeartbeatStaleMs.count(),
-                                   heartbeat_stale_skip_count);
-                }
-                break;
-            case drone::comms::HeartbeatAction::Send:
+            case drone::comms::HeartbeatAction::Replay:
                 if (fc.send_trajectory(last_sent_traj.velocity_x, last_sent_traj.velocity_y,
                                        last_sent_traj.velocity_z, last_sent_traj.target_yaw)) {
-                    // Heartbeat send: update last_send (gates throttle)
-                    // but NOT last_new_traj (stale-bound continues to
-                    // tick).  This is the actual fix for the P4-dead
-                    // safety net.
-                    last_send = now;
-                    ++heartbeat_count;
-                    if (heartbeat_count == 1 || heartbeat_count % 200 == 0) {
-                        DRONE_LOG_DEBUG("[Comms] Trajectory heartbeat re-sent "
-                                        "(planner silent; total resends={})",
-                                        heartbeat_count);
-                    }
+                    heartbeat.replayed(drone::util::get_clock().now_ns());
                 } else {
-                    // PR #651 P2 review: previously silently swallowed.
-                    // Now log on first failure + every 100 so a degraded FC
-                    // link surfaces in the comms log even when the heartbeat
-                    // is the only RPC we're issuing.
                     ++traj_send_fail;
                     if (traj_send_fail == 1 || traj_send_fail % 100 == 0) {
-                        DRONE_LOG_WARN("[Comms] Heartbeat trajectory send failed (#{}) — "
-                                       "FC link may be degraded",
+                        DRONE_LOG_WARN("[Comms] Heartbeat trajectory send failed (#{})",
                                        traj_send_fail);
                     }
                 }
                 break;
+            case drone::comms::HeartbeatAction::RequestHold: {
+                const auto age_ms = (now_ns - heartbeat.last_trajectory_ns()) / 1'000'000;
+                const bool held   = fc.send_mode(hold_mode);
+                heartbeat.hold_attempted(held, drone::util::get_clock().now_ns());
+                if (held) {
+                    DRONE_LOG_WARN("[Comms] Planner trajectory stale ({} ms); FC accepted Hold",
+                                   age_ms);
+                    hold_fail_count = 0;
+                } else {
+                    ++hold_fail_count;
+                    if (hold_fail_count == 1 || hold_fail_count % 100 == 0) {
+                        DRONE_LOG_ERROR("[Comms] Planner trajectory stale ({} ms); "
+                                        "FC Hold request failed (#{})",
+                                        age_ms, hold_fail_count);
+                    }
+                }
+                break;
+            }
         }
 
         // Log IPC latency from the thread that owns these receive() calls
@@ -504,7 +409,10 @@ int main(int argc, char* argv[]) {
 
     // ── Launch threads ──────────────────────────────────────
     std::thread t1(fc_rx_thread, std::ref(*fc_link), std::ref(*fc_pub), std::ref(*fault_sub));
-    std::thread t2(fc_tx_thread, std::ref(*fc_link), std::ref(*traj_sub), std::ref(*fc_cmd_sub));
+    auto        trajectory_max_age = std::chrono::milliseconds(ctx.cfg.get<int>(
+        drone::cfg_key::comms::TRAJECTORY_MAX_AGE_MS, drone::comms::kDefaultTrajectoryMaxAgeMs));
+    std::thread t2(fc_tx_thread, std::ref(*fc_link), std::ref(*traj_sub), std::ref(*fc_cmd_sub),
+                   trajectory_max_age);
     std::thread t3(gcs_rx_thread, std::ref(*gcs_link), std::ref(*gcs_cmd_pub));
     std::thread t4(gcs_tx_thread, std::ref(*gcs_link), std::ref(*pose_sub), std::ref(*mission_sub),
                    std::ref(*fc_sub));
