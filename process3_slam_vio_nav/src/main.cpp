@@ -4,7 +4,7 @@
 // Architecture (Phase 2A):
 //   IMU reader thread  →  ImuRingBuffer  →  VIO pipeline thread
 //   Stereo subscriber  →─────────────────→  VIO pipeline thread
-//   VIO pipeline thread →  PoseDoubleBuffer  →  Pose publisher thread
+//   VIO pipeline thread →  PoseHandoff  →  Pose publisher thread
 //
 // The VIO pipeline (IVIOBackend) processes stereo frames fused with
 // buffered IMU data.  Every component returns VIOResult<T> with
@@ -16,6 +16,7 @@
 #include "hal/hal_factory.h"
 #include "ipc/ipc_types.h"
 #include "slam/ivio_backend.h"
+#include "slam/pose_handoff.h"
 #include "slam/types.h"
 #include "slam/vio_types.h"
 #include "util/config_keys.h"
@@ -35,52 +36,12 @@
 #include <cmath>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace drone::slam;
-
-// ── Double-buffer for thread-safe pose exchange ─────────────
-// Eliminates the use-after-free race in the old raw-pointer atomic pattern.
-class PoseDoubleBuffer {
-public:
-    void write(const Pose& pose) {
-        int idx       = write_idx_.load(std::memory_order_relaxed) ^ 1;
-        buffers_[idx] = pose;
-        write_idx_.store(idx, std::memory_order_release);
-    }
-
-    bool read(Pose& out) const {
-        // PR #752 Copilot review: load order matters here.  The writer
-        // sequence is `write() then mark_initialized()`, so to reliably
-        // observe a valid buffer when `initialized_ == true`, the reader
-        // must load `initialized_` FIRST and let acquire/release with the
-        // writer's mark_initialized() (release) provide the happens-before
-        // edge — that edge guarantees the prior `write_idx_.store(release)`
-        // is visible too.
-        //
-        // The previous order (load write_idx_ then check initialized_) had
-        // a hazardous interleaving on the first non-INITIALIZING frame:
-        // reader loads `write_idx_=0` (stale), writer runs write+mark,
-        // reader sees `initialized_=true` and reads `buffers_[0]` — which
-        // was never written and is default-zero Pose.  Before PR #752
-        // the bug was masked by multi-frame writes during INITIALIZING
-        // pre-populating both buffer slots; with the INITIALIZING-skip
-        // guard in place, the first ever write only populates ONE slot,
-        // exposing the race.
-        if (!initialized_.load(std::memory_order_acquire)) return false;
-        int idx = write_idx_.load(std::memory_order_acquire);
-        out     = buffers_[idx];
-        return true;
-    }
-
-    void mark_initialized() { initialized_.store(true, std::memory_order_release); }
-
-private:
-    Pose              buffers_[2];
-    std::atomic<int>  write_idx_{0};
-    std::atomic<bool> initialized_{false};
-};
 
 // ── Thread-safe IMU ring buffer ─────────────────────────────
 // The IMU reader thread pushes samples; the VIO thread drains them.
@@ -138,7 +99,7 @@ static std::atomic<bool> g_running{true};
 // pre-integration → pose output.
 static void vio_pipeline_thread(drone::ipc::ISubscriber<drone::ipc::StereoFrame>& stereo_sub,
                                 drone::slam::IVIOBackend& backend, ImuRingBuffer& imu_buffer,
-                                PoseDoubleBuffer& pose_buffer, std::atomic<bool>& running) {
+                                PoseHandoff& pose_buffer, std::atomic<bool>& running) {
     DRONE_LOG_INFO("[VIOPipeline] Thread started using {}", backend.name());
 
     auto hb = drone::util::ScopedHeartbeat("vio_pipeline", true);
@@ -243,8 +204,7 @@ static void vio_pipeline_thread(drone::ipc::ISubscriber<drone::ipc::StereoFrame>
                 // `add_metric(INFO)` doesn't set.
                 ++init_skipped_frames;
             } else {
-                pose_buffer.write(output.pose);
-                pose_buffer.mark_initialized();
+                pose_buffer.write(output.pose, output.health);
             }
 
             diag.add_metric("VIO", "features", static_cast<double>(output.num_features));
@@ -438,7 +398,7 @@ static void cosys_passthrough_pose_thread(
 
 // ── Pose publisher thread ───────────────────────────────────
 static void pose_publisher_thread(drone::ipc::IPublisher<drone::ipc::Pose>& pose_pub,
-                                  PoseDoubleBuffer& pose_buffer, std::atomic<bool>& running,
+                                  PoseHandoff& pose_buffer, std::atomic<bool>& running,
                                   int publish_rate_hz,
                                   drone::ipc::ISubscriber<drone::ipc::FaultOverrides>& fault_sub) {
     DRONE_LOG_INFO("[PosePublisher] Thread started at {} Hz", publish_rate_hz);
@@ -449,24 +409,23 @@ static void pose_publisher_thread(drone::ipc::IPublisher<drone::ipc::Pose>& pose
 
     while (running.load(std::memory_order_relaxed)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(hb.handle());
-        Pose p;
-        if (pose_buffer.read(p)) {
+        if (const Pose* p = pose_buffer.latest()) {
             drone::ipc::Pose shm_pose{};
-            shm_pose.timestamp_ns   = static_cast<uint64_t>(p.timestamp * 1e9);
-            shm_pose.translation[0] = p.position.x();
-            shm_pose.translation[1] = p.position.y();
-            shm_pose.translation[2] = p.position.z();
-            shm_pose.quaternion[0]  = p.orientation.w();
-            shm_pose.quaternion[1]  = p.orientation.x();
-            shm_pose.quaternion[2]  = p.orientation.y();
-            shm_pose.quaternion[3]  = p.orientation.z();
+            shm_pose.timestamp_ns   = static_cast<uint64_t>(p->timestamp * 1e9);
+            shm_pose.translation[0] = p->position.x();
+            shm_pose.translation[1] = p->position.y();
+            shm_pose.translation[2] = p->position.z();
+            shm_pose.quaternion[0]  = p->orientation.w();
+            shm_pose.quaternion[1]  = p->orientation.x();
+            shm_pose.quaternion[2]  = p->orientation.y();
+            shm_pose.quaternion[3]  = p->orientation.z();
             shm_pose.velocity[0]    = 0.0;
             shm_pose.velocity[1]    = 0.0;
             shm_pose.velocity[2]    = 0.0;
             for (int i = 0; i < 36; ++i) {
-                shm_pose.covariance[i] = p.covariance.data()[i];
+                shm_pose.covariance[i] = p->covariance.data()[i];
             }
-            shm_pose.quality = p.quality;
+            shm_pose.quality = p->quality;
 
             // Apply VIO quality override from fault injector (if active)
             drone::ipc::FaultOverrides ovr{};
@@ -577,8 +536,8 @@ int main(int argc, char* argv[]) {
                        "(normal for Zenoh — data will arrive when publisher starts)");
     }
 
-    // Thread-safe double-buffer for pose exchange
-    PoseDoubleBuffer pose_buffer;
+    // Independent pose handoffs for publication and health logging
+    PoseHandoff pose_buffer;
 
     // Thread-safe IMU ring buffer (IMU reader → VIO pipeline)
     ImuRingBuffer imu_ring_buffer(2048);
@@ -680,6 +639,7 @@ int main(int argc, char* argv[]) {
     DRONE_LOG_INFO("All SLAM/VIO threads started — READY");
     drone::systemd::notify_ready();
 
+    std::optional<PoseHealthSummary> latest_health;
     while (g_running.load(std::memory_order_acquire)) {
         drone::systemd::notify_watchdog();
 
@@ -703,11 +663,14 @@ int main(int argc, char* argv[]) {
         health_publisher.publish_snapshot();
 
         // ── Periodic health report ──────────────────────────
-        Pose p;
-        if (pose_buffer.read(p)) {
+        if (auto summary = pose_buffer.read_health()) {
+            latest_health = std::move(summary);
+        }
+        if (latest_health) {
             DRONE_LOG_INFO("[HealthCheck] VIO pose: ({:.2f}, {:.2f}, {:.2f}) q={} health={}",
-                           p.position.x(), p.position.y(), p.position.z(), p.quality,
-                           vio_health_name(vio->health()));
+                           latest_health->position.x(), latest_health->position.y(),
+                           latest_health->position.z(), latest_health->quality,
+                           vio_health_name(latest_health->health));
         }
 
         // Log IPC latency (traj_sub is received in this thread; fault_sub is
