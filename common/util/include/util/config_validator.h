@@ -451,6 +451,7 @@ inline ConfigSchema mission_planner_schema() {
 inline ConfigSchema comms_schema() {
     auto s = common_schema();
     s.required_section(cfg_key::comms::SECTION);
+    s.optional<int>(cfg_key::comms::TRAJECTORY_MAX_AGE_MS).range(250, 2000);
     s.optional<int>(cfg_key::comms::mavlink::HEARTBEAT_RATE_HZ).range(1, 100);
     s.optional<int>(cfg_key::comms::mavlink::TX_RATE_HZ).range(1, 1000);
     s.optional<int>(cfg_key::comms::mavlink::RX_RATE_HZ).range(1, 1000);

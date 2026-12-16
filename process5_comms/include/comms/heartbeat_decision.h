@@ -1,68 +1,84 @@
-// process5_comms/include/comms/heartbeat_decision.h
-//
-// Pure decision helper for the comms heartbeat mechanism.  Extracted
-// from fc_tx_thread so the timing + staleness logic is unit-testable
-// without an IFCLink + ISubscriber set-up.
-//
-// PR #651 P1 review fix: the original heartbeat shipped without any
-// regression test ("disabling the feature would not break any test").
-// This helper makes the decision rule directly addressable from
-// test_comms_heartbeat.cpp; the thread function calls into it once
-// per tick and acts on the returned Action.
-//
-// PR #684 Copilot review fix: the previous single-`staleness` API
-// measured `now - last_traj_send`, but `last_traj_send` updates on
-// every successful heartbeat resend — so the stale-bound never
-// triggered when P4 was silent (heartbeat just kept replaying the
-// last trajectory forever).  Two distinct durations are needed:
-//
-//   * `since_last_send` — used to gate the heartbeat-period throttle.
-//     Ticks forward on every successful send (heartbeat OR new traj).
-//   * `since_last_new_trajectory` — used to gate the stale-suppression
-//     bound.  Updated ONLY when a brand-new trajectory cmd is received
-//     from P4.  Heartbeat replays do NOT reset this.
-//
-// Decision rule (matches `fc_tx_thread`):
-//   - If a fresh trajectory was sent this tick, OR no trajectory has
-//     ever been cached, OR the RTL/LAND sentinel is set → No-op.
-//   - Else if `since_last_new_trajectory > max_stale` → SuppressStale
-//     (P4 has likely silently died; replaying a stale velocity command
-//     indefinitely would fly the drone into terrain).
-//   - Else if `since_last_send >= heartbeat_period` → Send.
-//   - Otherwise → No-op (within-period since last send).
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 
 namespace drone::comms {
 
-enum class HeartbeatAction {
-    None,           ///< Do nothing this tick.
-    Send,           ///< Re-send the cached trajectory.
-    SuppressStale,  ///< Cache too stale; suppress + WARN (P4 may be dead).
-};
+inline constexpr int kDefaultTrajectoryMaxAgeMs = 1000;
 
-[[nodiscard]] inline HeartbeatAction evaluate_heartbeat(
-    bool sent_this_tick, bool have_cached_trajectory, bool blocked_by_mode_change,
-    std::chrono::milliseconds since_last_send, std::chrono::milliseconds since_last_new_trajectory,
-    std::chrono::milliseconds heartbeat_period, std::chrono::milliseconds max_stale) noexcept {
-    if (sent_this_tick || !have_cached_trajectory || blocked_by_mode_change) {
+enum class HeartbeatAction { None, Replay, RequestHold };
+
+/// Tracks the command stream in the shared monotonic clock domain.
+/// Only a newly forwarded trajectory renews the motion deadline.
+class TrajectoryHeartbeat {
+public:
+    explicit TrajectoryHeartbeat(std::chrono::milliseconds max_age)
+        : max_age_ns_(std::chrono::nanoseconds(max_age).count()) {}
+
+    [[nodiscard]] bool accepts(uint64_t stamp_ns, uint64_t now_ns) const {
+        return permits_motion(now_ns) && stamp_ns > last_trajectory_ns_ && stamp_ns > arm_ns_ &&
+               stamp_ns <= now_ns && now_ns - stamp_ns < max_age_ns_;
+    }
+
+    void forwarded(uint64_t stamp_ns, uint64_t now_ns) {
+        last_trajectory_ns_ = stamp_ns;
+        last_send_ns_       = now_ns;
+    }
+
+    [[nodiscard]] HeartbeatAction tick(uint64_t now_ns) {
+        if (state_ == State::Tracking && expired(now_ns)) {
+            state_ = State::HoldPending;
+            return HeartbeatAction::RequestHold;
+        }
+        if (state_ == State::HoldPending && now_ns - last_send_ns_ >= kHoldRetryNs) {
+            return HeartbeatAction::RequestHold;
+        }
+        if (state_ == State::Tracking && last_trajectory_ns_ != 0 &&
+            now_ns - last_send_ns_ >= kHeartbeatPeriodNs) {
+            return HeartbeatAction::Replay;
+        }
         return HeartbeatAction::None;
     }
-    // Stale-bound is decided against the time since the LAST NEW
-    // trajectory — heartbeat resends do not reset this counter, so a
-    // permanently-silent P4 will eventually trip the bound regardless
-    // of how often the heartbeat fires.
-    if (since_last_new_trajectory > max_stale) {
-        return HeartbeatAction::SuppressStale;
+
+    void replayed(uint64_t now_ns) { last_send_ns_ = now_ns; }
+
+    void hold_attempted(bool accepted, uint64_t now_ns) {
+        last_send_ns_ = now_ns;
+        if (accepted) state_ = State::Holding;
     }
-    // Heartbeat-period gate is decided against the time since the LAST
-    // SEND (heartbeat or new trajectory) — we don't want to spam the
-    // RPC layer at the loop-poll rate.
-    if (since_last_send >= heartbeat_period) {
-        return HeartbeatAction::Send;
+
+    [[nodiscard]] bool permits_motion(uint64_t now_ns) const {
+        return state_ == State::Tracking && !expired(now_ns);
     }
-    return HeartbeatAction::None;
-}
+    [[nodiscard]] uint64_t last_trajectory_ns() const { return last_trajectory_ns_; }
+
+    /// Suspend trajectory forwarding for a priority flight-controller command.
+    void suspend() { state_ = State::Suspended; }
+
+    /// A successful new arm permits trajectories produced after that request.
+    void armed(uint64_t arm_ns) {
+        arm_ns_             = arm_ns;
+        last_trajectory_ns_ = 0;
+        state_              = State::Tracking;
+    }
+
+private:
+    enum class State { Tracking, HoldPending, Holding, Suspended };
+
+    [[nodiscard]] bool expired(uint64_t now_ns) const {
+        return last_trajectory_ns_ != 0 && now_ns - last_trajectory_ns_ >= max_age_ns_;
+    }
+
+    // SimpleFlight needs a fresh RPC inside its 60 ms setpoint window.
+    static constexpr uint64_t kHeartbeatPeriodNs = 40'000'000;
+    static constexpr uint64_t kHoldRetryNs       = 250'000'000;
+
+    uint64_t max_age_ns_;
+    uint64_t arm_ns_             = 0;
+    uint64_t last_trajectory_ns_ = 0;
+    uint64_t last_send_ns_       = 0;
+    State    state_              = State::Tracking;
+};
 
 }  // namespace drone::comms

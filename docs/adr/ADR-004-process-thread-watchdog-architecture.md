@@ -214,6 +214,29 @@ private:
 };
 ```
 
+#### Planner trajectory timeout in comms
+
+Comms stops forwarding velocity when the last successful planner setpoint reaches
+`comms.trajectory_max_age_ms` (1,000 ms by default), using the monotonic timestamp
+from the producer. Comms requests the flight controller's native Hold mode
+independently of the planner and retries rejected requests. A resumed or restarted
+planner cannot resume motion through trajectory messages alone. Receiving LAND
+or RTL clears the cached motion before the FC call. A rejected request is retried
+while motion remains suspended. FC commands are ordered by monotonic timestamp
+so a restarted planner can deliver fresh commands with a reset sequence counter.
+A successful new arm clears the fallback and requires a trajectory produced
+after that arm request.
+
+While in LOITER, a responsive planner publishes fresh zero-velocity setpoints
+using the position and heading recorded when the hold began. Comms publishes
+the latched trajectory Hold on `/trajectory_hold_status`. The planner reports
+`FAULT_PLANNER_STALL` and starts its LOITER escalation timer as soon as it sees
+the latch, including when a stall is shorter than its thread-watchdog deadline.
+
+The planner still records its watchdog fault and runs its existing escalation
+when its loop is responsive. The flight controller retains its own failsafes if
+comms or the link fails.
+
 #### ThreadWatchdog (one per process)
 
 ```cpp

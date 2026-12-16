@@ -205,6 +205,8 @@ TEST(WireFormat, KeyToWireTypeMapping) {
     EXPECT_EQ(key_to_wire_type("drone/mission/payload_command"), WireMessageType::PAYLOAD_COMMAND);
     EXPECT_EQ(key_to_wire_type("drone/comms/fc_command"), WireMessageType::FC_COMMAND);
     EXPECT_EQ(key_to_wire_type("drone/comms/fc_state"), WireMessageType::FC_STATE);
+    EXPECT_EQ(key_to_wire_type("drone/comms/trajectory_hold_status"),
+              WireMessageType::TRAJECTORY_HOLD_STATUS);
     EXPECT_EQ(key_to_wire_type("drone/comms/gcs_command"), WireMessageType::GCS_COMMAND);
     EXPECT_EQ(key_to_wire_type("drone/payload/status"), WireMessageType::PAYLOAD_STATUS);
     EXPECT_EQ(key_to_wire_type("drone/monitor/health"), WireMessageType::SYSTEM_HEALTH);

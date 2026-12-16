@@ -671,7 +671,8 @@ inline constexpr const char* VIO_QUALITY_RTL_THRESHOLD = "fault_manager.vio_qual
 // P5 — Comms
 // ═══════════════════════════════════════════════════════════
 namespace comms {
-inline constexpr const char* SECTION = "comms";
+inline constexpr const char* SECTION               = "comms";
+inline constexpr const char* TRAJECTORY_MAX_AGE_MS = "comms.trajectory_max_age_ms";
 
 namespace mavlink {
 inline constexpr const char* SECTION           = "comms.mavlink";

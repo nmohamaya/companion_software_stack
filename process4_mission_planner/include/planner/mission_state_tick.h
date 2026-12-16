@@ -221,6 +221,10 @@ public:
         }
         last_tick_state_ = fsm.state();
 
+        if (fsm.state() != MissionState::LOITER) {
+            flight_state_.loiter_hold.reset();
+        }
+
         // No `default:` — exhaustive switch enables -Wswitch to catch new
         // MissionState values the moment they're added (CLAUDE.md safety rule).
         switch (fsm.state()) {
@@ -241,8 +245,13 @@ public:
                 break;
             case MissionState::RTL: tick_rtl(fsm, pose, fc_state, send_fc); break;
             case MissionState::LAND: tick_land(fsm, fc_state); break;
-            case MissionState::IDLE:
             case MissionState::LOITER:
+                // Keep a deliberate pause distinct from a stalled planning loop.
+                if (fc_state.armed) {
+                    flight_state_.publish_loiter_hold(traj_pub, pose, correlation_id);
+                }
+                break;
+            case MissionState::IDLE:
             case MissionState::EMERGENCY: break;  // no per-tick work
         }
     }
@@ -1349,10 +1358,7 @@ private:
         stop.velocity_y     = 0.0f;
         stop.velocity_z     = 0.0f;
         stop.correlation_id = correlation_id;
-        stop.timestamp_ns =
-            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                      std::chrono::steady_clock::now().time_since_epoch())
-                                      .count());
+        stop.timestamp_ns   = drone::util::get_clock().now_ns();
         pub.publish(stop);
     }
 };

@@ -58,8 +58,9 @@ enum class WireMessageType : uint16_t {
     FC_COMMAND      = 33,  // FCCommand
 
     // ── Comms (Process 5) ────────────────────────────
-    FC_STATE    = 40,  // FCState
-    GCS_COMMAND = 41,  // GCSCommand
+    FC_STATE               = 40,  // FCState
+    GCS_COMMAND            = 41,  // GCSCommand
+    TRAJECTORY_HOLD_STATUS = 42,  // TrajectoryHoldStatus
 
     // ── Payload Manager (Process 6) ──────────────────
     PAYLOAD_STATUS = 50,  // PayloadStatus
@@ -223,6 +224,7 @@ template<typename T>
     if (key == "drone/mission/payload_command") return WireMessageType::PAYLOAD_COMMAND;
     if (key == "drone/comms/fc_command") return WireMessageType::FC_COMMAND;
     if (key == "drone/comms/fc_state") return WireMessageType::FC_STATE;
+    if (key == "drone/comms/trajectory_hold_status") return WireMessageType::TRAJECTORY_HOLD_STATUS;
     if (key == "drone/comms/gcs_command") return WireMessageType::GCS_COMMAND;
     if (key == "drone/payload/status") return WireMessageType::PAYLOAD_STATUS;
     if (key == "drone/monitor/health") return WireMessageType::SYSTEM_HEALTH;

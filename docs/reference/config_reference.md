@@ -196,6 +196,7 @@ codebase.
 
 | Key | Type | Default | Range | Description |
 |-----|------|---------|-------|-------------|
+| `comms.trajectory_max_age_ms` | `int` | `1000` | 250–2000 | Maximum flight trajectory age before comms requests flight-controller Hold |
 | `comms.mavlink.backend` | `string` | `"simulated"` | `"simulated"`, `"mavlink"` | FC link HAL backend |
 | `comms.mavlink.serial_port` | `string` | `"/dev/ttyTHS1"` | valid path | Serial device connecting to FC (Jetson Orin UART) |
 | `comms.mavlink.baud_rate` | `int` | `921600` | 9600–3000000 | Serial baud rate |

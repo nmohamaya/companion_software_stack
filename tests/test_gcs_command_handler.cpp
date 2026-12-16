@@ -70,6 +70,7 @@ protected:
     MockPublisher<TrajectoryCmd>  traj_pub;
     MissionFSM                    fsm;
     SharedFlightState             flight_state;
+    Pose                          pose{};
     std::vector<FCCallRecord>     fc_calls;
     GCSCommandHandler             handler;
 
@@ -78,6 +79,12 @@ protected:
     };
 
     void SetUp() override {
+        pose.timestamp_ns   = 1;
+        pose.translation[0] = 10.0;
+        pose.translation[1] = 4.0;
+        pose.translation[2] = 5.0;
+        pose.quaternion[0]  = std::cos(0.5);
+        pose.quaternion[3]  = std::sin(0.5);
         fsm.load_mission({{10, 0, 5, 0, 2, 3, false}});
         fsm.on_arm();
     }
@@ -97,16 +104,19 @@ TEST_F(GCSCommandHandlerTest, RTLCommandSendsFCAndTransitions) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::RTL);
     EXPECT_EQ(fsm.state(), MissionState::RTL);
     EXPECT_TRUE(flight_state.nav_was_armed);
     EXPECT_EQ(handler.active_correlation_id(), 0xABCDu);
-    EXPECT_GE(traj_pub.messages().size(), 1u);
-    EXPECT_TRUE(
-        traj_pub.messages().back().valid);  // stop = zero-velocity valid cmd (P5 skips valid=false)
+    ASSERT_EQ(traj_pub.messages().size(), 1u);
+    const auto& hold = traj_pub.messages().back();
+    EXPECT_TRUE(hold.valid);
+    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -121,7 +131,7 @@ TEST_F(GCSCommandHandlerTest, LANDCommandSendsFCAndTransitions) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::LAND);
@@ -140,12 +150,12 @@ TEST_F(GCSCommandHandlerTest, DuplicateTimestampIgnored) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
     fc_calls.clear();
 
     // Same timestamp — should be deduplicated
     auto diag2 = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag2);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag2);
     EXPECT_TRUE(fc_calls.empty());
 }
 
@@ -161,7 +171,7 @@ TEST_F(GCSCommandHandlerTest, CorrelationIDPersists) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.active_correlation_id(), 0xCAFEu);
 }
@@ -190,7 +200,7 @@ TEST_F(GCSCommandHandlerTest, MissionUploadLoadsWaypoints) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     // Mission should be loaded and FSM should still be in NAVIGATE
     EXPECT_EQ(fsm.total_waypoints(), 2u);
@@ -212,13 +222,20 @@ TEST_F(GCSCommandHandlerTest, PauseCommandTransitionsToLoiter) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(fsm.state(), MissionState::LOITER);
     EXPECT_TRUE(fc_calls.empty());  // no FC command for pause
-    EXPECT_GE(traj_pub.messages().size(), 1u);
-    EXPECT_TRUE(
-        traj_pub.messages().back().valid);  // stop = zero-velocity valid cmd (P5 skips valid=false)
+    ASSERT_EQ(traj_pub.messages().size(), 1u);
+    const auto& hold = traj_pub.messages().back();
+    EXPECT_TRUE(hold.valid);
+    EXPECT_FLOAT_EQ(hold.target_x, 10.0f);
+    EXPECT_FLOAT_EQ(hold.target_y, 4.0f);
+    EXPECT_FLOAT_EQ(hold.target_z, 5.0f);
+    EXPECT_FLOAT_EQ(hold.target_yaw, 1.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -238,10 +255,27 @@ TEST_F(GCSCommandHandlerTest, StartCommandResumesFromLoiter) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
     EXPECT_TRUE(fc_calls.empty());  // no FC command for start
+}
+
+TEST_F(GCSCommandHandlerTest, StartCommandKeepsCommsHoldLatched) {
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    fsm.on_loiter();
+    flight_state.trajectory_hold_active = true;
+
+    GCSCommand cmd{};
+    cmd.timestamp_ns = 100;
+    cmd.command      = GCSCommandType::MISSION_START;
+    cmd.valid        = true;
+    gcs_sub.set(cmd);
+    auto diag = make_diag();
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
+
+    EXPECT_EQ(fsm.state(), MissionState::LOITER);
 }
 
 TEST_F(GCSCommandHandlerTest, StartCommandIgnoredIfNotLoitering) {
@@ -256,7 +290,7 @@ TEST_F(GCSCommandHandlerTest, StartCommandIgnoredIfNotLoitering) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);  // unchanged
 }
@@ -276,15 +310,18 @@ TEST_F(GCSCommandHandlerTest, AbortCommandSendsRTL) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::RTL);
     EXPECT_EQ(fsm.state(), MissionState::RTL);
     EXPECT_TRUE(flight_state.nav_was_armed);
-    EXPECT_GE(traj_pub.messages().size(), 1u);
-    EXPECT_TRUE(
-        traj_pub.messages().back().valid);  // stop = zero-velocity valid cmd (P5 skips valid=false)
+    ASSERT_EQ(traj_pub.messages().size(), 1u);
+    const auto& hold = traj_pub.messages().back();
+    EXPECT_TRUE(hold.valid);
+    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -308,7 +345,7 @@ TEST_F(GCSCommandHandlerTest, NaNCoordinateUploadRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.validation_rejected_count(), 1u);
 }
@@ -331,7 +368,7 @@ TEST_F(GCSCommandHandlerTest, InfCoordinateUploadRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.validation_rejected_count(), 1u);
 }
@@ -357,7 +394,7 @@ TEST_F(GCSCommandHandlerTest, ZeroSpeedUploadRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.validation_rejected_count(), 1u);
 }
@@ -380,7 +417,7 @@ TEST_F(GCSCommandHandlerTest, NegativeRadiusUploadRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.validation_rejected_count(), 1u);
 }
@@ -403,7 +440,7 @@ TEST_F(GCSCommandHandlerTest, ExcessiveSpeedUploadRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.validation_rejected_count(), 1u);
 }
@@ -434,7 +471,7 @@ TEST_F(GCSCommandHandlerTest, RateLimitedUploadRejected) {
     gcs_sub.set(cmd1);
 
     auto diag1 = make_diag();
-    rate_handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag1);
+    rate_handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag1);
     EXPECT_EQ(rate_handler.rate_limited_count(), 0u);
 
     // Second upload — should be rate-limited
@@ -452,7 +489,7 @@ TEST_F(GCSCommandHandlerTest, RateLimitedUploadRejected) {
     gcs_sub.set(cmd2);
 
     auto diag2 = make_diag();
-    rate_handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag2);
+    rate_handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag2);
     EXPECT_EQ(rate_handler.rate_limited_count(), 1u);
 }
 
@@ -479,7 +516,7 @@ TEST_F(GCSCommandHandlerTest, UploadDuringRTLRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.state_rejected_count(), 1u);
 }
@@ -504,7 +541,7 @@ TEST_F(GCSCommandHandlerTest, UploadDuringLandRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.state_rejected_count(), 1u);
 }
@@ -527,7 +564,7 @@ TEST_F(GCSCommandHandlerTest, UploadDuringTakeoffRejected) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.state_rejected_count(), 1u);
 }
@@ -551,7 +588,7 @@ TEST_F(GCSCommandHandlerTest, UploadDuringNavigateAccepted) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.state_rejected_count(), 0u);
     EXPECT_EQ(handler.validation_rejected_count(), 0u);
@@ -578,7 +615,7 @@ TEST_F(GCSCommandHandlerTest, UploadDuringLoiterAccepted) {
     gcs_sub.set(cmd);
 
     auto diag = make_diag();
-    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, diag);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
 
     EXPECT_EQ(handler.state_rejected_count(), 0u);
     EXPECT_EQ(fsm.total_waypoints(), 1u);
