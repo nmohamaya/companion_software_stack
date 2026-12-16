@@ -149,12 +149,14 @@ static void fc_tx_thread(drone::hal::IFCLink&                                fc,
             const bool permit_motion = heartbeat.permits_motion(drone::util::get_clock().now_ns());
 
             switch (fc_cmd.command) {
-                case drone::ipc::FCCommandType::ARM:
+                case drone::ipc::FCCommandType::ARM: {
                     DRONE_LOG_INFO("[Comms] FC cmd: ARM corr={:#x}", fc_cmd.correlation_id);
                     // After a fallback, re-arm requires the FC to report disarmed.
-                    cmd_ok = (permit_motion || !fc.receive_state().armed) && fc.send_arm(true);
-                    if (cmd_ok) heartbeat.armed(fc_cmd.timestamp_ns);
+                    const bool was_armed = fc.receive_state().armed;
+                    cmd_ok               = (permit_motion || !was_armed) && fc.send_arm(true);
+                    if (cmd_ok && !was_armed) heartbeat.armed(fc_cmd.timestamp_ns);
                     break;
+                }
                 case drone::ipc::FCCommandType::DISARM:
                     DRONE_LOG_INFO("[Comms] FC cmd: DISARM corr={:#x}", fc_cmd.correlation_id);
                     cmd_ok = fc.send_arm(false);
@@ -171,7 +173,7 @@ static void fc_tx_thread(drone::hal::IFCLink&                                fc,
                                    fc_cmd.correlation_id);
                     // Mode 1 (Guided) can enable offboard motion.
                     cmd_ok = (mode != 1 || permit_motion) && fc.send_mode(mode);
-                    if (cmd_ok && mode != 1) heartbeat.suspend();
+                    if (cmd_ok && (mode == 2 || mode == 3)) heartbeat.suspend();
                     break;
                 }
                 case drone::ipc::FCCommandType::RTL:

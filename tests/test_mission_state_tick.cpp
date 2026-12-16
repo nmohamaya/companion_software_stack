@@ -904,6 +904,29 @@ TEST_F(MissionStateTickTest, HomeRecordedDuringPreflight) {
 // ═══════════════════════════════════════════════════════════
 // NAVIGATE: waypoint reached + payload trigger
 // ═══════════════════════════════════════════════════════════
+TEST_F(MissionStateTickTest, LoiterKeepsPublishingFreshStopsWhileArmed) {
+    drone::util::ScopedMockClock clock(1'000'000'000);
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    fsm.on_loiter();
+    ASSERT_EQ(fsm.state(), MissionState::LOITER);
+
+    const auto pose = make_pose(0.0f, 0.0f, 5.0f);
+    do_tick(pose, make_fc(true, 5.0f));
+    clock.mock().advance_ms(100);
+    do_tick(pose, make_fc(true, 5.0f));
+    do_tick(pose, make_fc(false, 0.0f));
+
+    ASSERT_EQ(traj_pub.messages().size(), 2u);
+    EXPECT_LT(traj_pub.messages().front().timestamp_ns, traj_pub.messages().back().timestamp_ns);
+    for (const auto& command : traj_pub.messages()) {
+        EXPECT_TRUE(command.valid);
+        EXPECT_FLOAT_EQ(command.velocity_x, 0.0f);
+        EXPECT_FLOAT_EQ(command.velocity_y, 0.0f);
+        EXPECT_FLOAT_EQ(command.velocity_z, 0.0f);
+    }
+}
+
 TEST_F(MissionStateTickTest, WaypointReachedTriggersPayload) {
     fsm.on_takeoff();
     fsm.on_navigate();

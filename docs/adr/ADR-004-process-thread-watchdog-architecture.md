@@ -224,6 +224,10 @@ planner cannot resume motion through trajectory messages alone. Accepted LAND,
 RTL or disarm commands supersede the fallback. A successful new arm clears it and
 requires a trajectory produced after that arm request.
 
+While in LOITER, a responsive planner keeps publishing zero-velocity setpoints.
+This keeps an operator pause resumable and lets comms detect a stall during the
+pause.
+
 The planner still records its watchdog fault and runs its existing escalation
 when its loop is responsive. The flight controller retains its own failsafes if
 comms or the link fails.

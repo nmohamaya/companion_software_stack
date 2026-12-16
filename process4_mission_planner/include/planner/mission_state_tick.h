@@ -241,8 +241,11 @@ public:
                 break;
             case MissionState::RTL: tick_rtl(fsm, pose, fc_state, send_fc); break;
             case MissionState::LAND: tick_land(fsm, fc_state); break;
-            case MissionState::IDLE:
             case MissionState::LOITER:
+                // Keep a deliberate pause distinct from a stalled planning loop.
+                if (fc_state.armed) publish_stop_trajectory(traj_pub, correlation_id);
+                break;
+            case MissionState::IDLE:
             case MissionState::EMERGENCY: break;  // no per-tick work
         }
     }
@@ -1349,10 +1352,7 @@ private:
         stop.velocity_y     = 0.0f;
         stop.velocity_z     = 0.0f;
         stop.correlation_id = correlation_id;
-        stop.timestamp_ns =
-            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                      std::chrono::steady_clock::now().time_since_epoch())
-                                      .count());
+        stop.timestamp_ns   = drone::util::get_clock().now_ns();
         pub.publish(stop);
     }
 };
