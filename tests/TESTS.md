@@ -1457,13 +1457,13 @@ Path planner and obstacle avoider tests removed in Issue #207 (covered by
 
 ## Utility — Triple Buffer
 
-### test_triple_buffer.cpp — 10 tests
+### test_triple_buffer.cpp — 11 tests
 
 **What it tests:** `TripleBuffer<T>` lock-free latest-value handoff between producer and consumer threads.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `TripleBufferTest` | 10 | Default construction, single write/read, multiple writes (reader gets latest), no-new-data returns false, concurrent producer-consumer stress, move-only types, large payloads, write-never-blocks guarantee, atomic CAS correctness (no torn reads) |
+| `TripleBufferTest` | 11 | Default construction, single write/read, multiple writes (reader gets latest), no-new-data returns false, concurrent producer-consumer stress, move-only types, large payloads, write-never-blocks guarantee, atomic CAS correctness, and writes during a deliberately blocked consumer copy |
 
 **Key files under test:** `util/triple_buffer.h`
 

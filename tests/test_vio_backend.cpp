@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -519,13 +520,13 @@ TEST(PoseHandoffTest, WaitsForFirstPoseAndRetainsItsTimestampBetweenWrites) {
 TEST(PoseHandoffTest, ConcurrentWritesKeepPoseFieldsFromOneFrame) {
     PoseHandoff        handoff;
     constexpr uint32_t frame_count = 20000;
-    std::atomic<bool>  reader_ready{false};
+    std::promise<void> first_written;
+    std::promise<void> first_read;
+    auto               first_written_signal = first_written.get_future();
+    auto               first_read_signal    = first_read.get_future();
     std::atomic<bool>  done{false};
 
     std::thread producer([&] {
-        while (!reader_ready.load(std::memory_order_acquire)) {
-            std::this_thread::yield();
-        }
         for (uint32_t frame = 1; frame <= frame_count; ++frame) {
             Pose pose;
             pose.timestamp = frame;
@@ -534,11 +535,15 @@ TEST(PoseHandoffTest, ConcurrentWritesKeepPoseFieldsFromOneFrame) {
             pose.covariance.setConstant(frame);
             pose.quality = frame;
             handoff.write(pose, VIOHealth::NOMINAL);
+            if (frame == 1) {
+                first_written.set_value();
+                first_read_signal.wait();
+            }
         }
         done.store(true, std::memory_order_release);
     });
 
-    reader_ready.store(true, std::memory_order_release);
+    first_written_signal.wait();
     double last_frame = 0.0;
     auto   check      = [&] {
         if (const Pose* pose = handoff.latest()) {
@@ -551,6 +556,9 @@ TEST(PoseHandoffTest, ConcurrentWritesKeepPoseFieldsFromOneFrame) {
             last_frame = frame;
         }
     };
+    check();
+    EXPECT_EQ(last_frame, 1.0);
+    first_read.set_value();
     do {
         check();
     } while (!done.load(std::memory_order_acquire));
