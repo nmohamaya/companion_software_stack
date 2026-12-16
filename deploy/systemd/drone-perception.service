@@ -1,16 +1,14 @@
 # deploy/systemd/drone-perception.service
 # Process 2 — Perception: object detection, tracking, sensor fusion.
 #
-# Depends on video_capture for camera frames.
-# BindsTo ensures perception is stopped when video_capture stops, AND
-# restarted when video_capture restarts (unlike Requires, which only stops).
+# Consumes camera frames and SLAM pose. Stops when either producer goes down.
 
 [Unit]
 Description=Drone Perception (P2)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
-After=network-online.target drone-video-capture.service
-BindsTo=drone-video-capture.service
+After=network-online.target drone-video-capture.service drone-slam-vio-nav.service
+BindsTo=drone-video-capture.service drone-slam-vio-nav.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 

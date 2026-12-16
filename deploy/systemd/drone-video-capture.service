@@ -18,6 +18,10 @@ StartLimitIntervalSec=30s
 Type=notify
 NotifyAccess=main
 ExecStart=/opt/drone/bin/video_capture --config /etc/drone/config.json --json-logs
+# Requeue the stereo and camera consumers after READY=1.
+ExecStartPost=-/bin/sh -ec 'if /usr/bin/systemctl --quiet is-active drone-stack.target; then \
+    /usr/bin/systemctl --no-block --job-mode=fail start drone-slam-vio-nav.service drone-perception.service; \
+fi'
 Restart=on-failure
 RestartSec=2s
 WatchdogSec=10s

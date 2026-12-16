@@ -1518,6 +1518,13 @@ running the Zenoh IPC backend (simulated hardware).
 
 ---
 
+### test_systemd_recovery.sh
+
+Runs in a disposable systemd container. Starts notify-enabled stand-ins for
+the seven companion processes, kills each in turn, and verifies recovery
+and cascade membership. Also covers clean system-monitor exit and operator
+controls. See the [deployment checklist](../docs/how-to/INSTALL.md#systemd-recovery-checklist).
+
 ### test_gazebo_integration.sh
 
 **What it tests:** Full-stack smoke test with PX4 SITL + Gazebo Harmonic.
