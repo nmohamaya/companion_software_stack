@@ -911,9 +911,14 @@ TEST_F(MissionStateTickTest, LoiterKeepsPublishingFreshStopsWhileArmed) {
     fsm.on_loiter();
     ASSERT_EQ(fsm.state(), MissionState::LOITER);
 
-    const auto pose = make_pose(0.0f, 0.0f, 5.0f);
+    auto pose          = make_pose(10.0f, 4.0f, 5.0f);
+    pose.quaternion[0] = std::cos(0.5);
+    pose.quaternion[3] = std::sin(0.5);
     do_tick(pose, make_fc(true, 5.0f));
     clock.mock().advance_ms(100);
+    // Keep the hold anchor even if the estimator reports some drift.
+    pose.translation[0] = 10.3;
+    pose.quaternion[3]  = 0.0;
     do_tick(pose, make_fc(true, 5.0f));
     do_tick(pose, make_fc(false, 0.0f));
 
@@ -921,6 +926,10 @@ TEST_F(MissionStateTickTest, LoiterKeepsPublishingFreshStopsWhileArmed) {
     EXPECT_LT(traj_pub.messages().front().timestamp_ns, traj_pub.messages().back().timestamp_ns);
     for (const auto& command : traj_pub.messages()) {
         EXPECT_TRUE(command.valid);
+        EXPECT_FLOAT_EQ(command.target_x, 10.0f);
+        EXPECT_FLOAT_EQ(command.target_y, 4.0f);
+        EXPECT_FLOAT_EQ(command.target_z, 5.0f);
+        EXPECT_FLOAT_EQ(command.target_yaw, 1.0f);
         EXPECT_FLOAT_EQ(command.velocity_x, 0.0f);
         EXPECT_FLOAT_EQ(command.velocity_y, 0.0f);
         EXPECT_FLOAT_EQ(command.velocity_z, 0.0f);

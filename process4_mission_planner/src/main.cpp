@@ -153,6 +153,9 @@ int main(int argc, char* argv[]) {
     auto health_sub =
         ctx.bus.subscribe_optional<drone::ipc::SystemHealth>(drone::ipc::topics::SYSTEM_HEALTH);
 
+    auto hold_status_sub = ctx.bus.subscribe_optional<drone::ipc::TrajectoryHoldStatus>(
+        drone::ipc::topics::TRAJECTORY_HOLD_STATUS);
+
     // ── Create publishers ───────────────────────────────────
     auto status_pub =
         ctx.bus.advertise<drone::ipc::MissionStatus>(drone::ipc::topics::MISSION_STATUS);
@@ -1137,7 +1140,13 @@ int main(int argc, char* argv[]) {
         // by consume, and FaultManager's escalation-only policy keeps
         // the fault bit raised until `reset()` runs (next mission).
         fault_mgr.set_preflight_timeout(state_tick.consume_preflight_timeout_event());
-        fault_mgr.set_planner_stall(stall_handler.consume_event());
+        drone::ipc::TrajectoryHoldStatus hold_status{};
+        auto&                            flight_state = state_tick.flight_state();
+        if (hold_status_sub->receive(hold_status)) {
+            flight_state.observe_trajectory_hold(hold_status, now_ns, fc_state.armed);
+        }
+        const bool watchdog_stall = stall_handler.consume_event();
+        fault_mgr.set_planner_stall(watchdog_stall || flight_state.trajectory_hold_active);
 
         auto fault = [&]() {
             drone::util::ScopedDiagTimer              t(diag, "FaultEval");
@@ -1153,7 +1162,7 @@ int main(int argc, char* argv[]) {
 
         // ── 7. GCS commands ─────────────────────────────────
         gcs_handler.process(*gcs_sub, *mission_upload_sub, fsm, send_fc, *traj_pub,
-                            state_tick.flight_state(), diag);
+                            state_tick.flight_state(), pose, diag);
 
         // ── 8. State tick ───────────────────────────────────
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,
@@ -1176,6 +1185,7 @@ int main(int argc, char* argv[]) {
 
         // Handle fault reset on landing
         if (state_tick.consume_fault_reset()) {
+            flight_state.trajectory_hold_active = false;
             fault_mgr.reset();
             fault_exec.reset();
         }

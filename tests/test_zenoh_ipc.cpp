@@ -68,6 +68,8 @@ TEST(ZenohTopicMapping, FCCommands) {
 
 TEST(ZenohTopicMapping, FCState) {
     EXPECT_EQ(ZenohMessageBus::to_key_expr("/fc_state"), "drone/comms/fc_state");
+    EXPECT_EQ(ZenohMessageBus::to_key_expr("/trajectory_hold_status"),
+              "drone/comms/trajectory_hold_status");
 }
 
 TEST(ZenohTopicMapping, GCSCommands) {

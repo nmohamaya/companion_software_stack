@@ -8,7 +8,7 @@
 //   gcs_rx   — polls GCS for commands, publishes GCSCommand
 //   gcs_tx   — reads mission status + pose, sends telemetry to GCS
 
-#include "comms/heartbeat_decision.h"
+#include "comms/fc_transmitter.h"
 #include "hal/hal_factory.h"
 #include "ipc/ipc_types.h"
 #include "util/config_keys.h"
@@ -122,134 +122,22 @@ static void fc_rx_thread(drone::hal::IFCLink& fc, drone::ipc::IPublisher<drone::
 static void fc_tx_thread(drone::hal::IFCLink&                                fc,
                          drone::ipc::ISubscriber<drone::ipc::TrajectoryCmd>& traj_sub,
                          drone::ipc::ISubscriber<drone::ipc::FCCommand>&     cmd_sub,
-                         std::chrono::milliseconds                           trajectory_max_age) {
+                         std::chrono::milliseconds                           trajectory_max_age,
+                         std::atomic<uint64_t>&                              hold_since_ns) {
     set_thread_params("fc_tx", 0, SCHED_OTHER, 0);
     DRONE_LOG_INFO("[Comms] fc_tx thread started using {}", fc.name());
 
     auto hb = drone::util::ScopedHeartbeat("fc_tx", true);
 
-    uint64_t          last_cmd_seq    = 0;
-    uint64_t          send_fail_count = 0;
-    uint64_t          traj_send_fail  = 0;
-    uint64_t          hold_fail_count = 0;
-    constexpr uint8_t hold_mode       = 0;  // IFCLink: PX4 Hold / Cosys hover
-
-    drone::comms::TrajectoryHeartbeat heartbeat(trajectory_max_age);
-    drone::ipc::TrajectoryCmd         last_sent_traj{};
-
+    drone::comms::FCTransmitter transmitter(fc, trajectory_max_age, hold_since_ns);
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(hb.handle());
-        // ── Handle FC commands (arm, takeoff, mode) ─────────
-        drone::ipc::FCCommand fc_cmd{};
-        if (cmd_sub.is_connected() && cmd_sub.receive(fc_cmd) && fc_cmd.valid &&
-            fc_cmd.sequence_id > last_cmd_seq) {
-            last_cmd_seq = fc_cmd.sequence_id;
-            drone::util::ScopedCorrelation guard(fc_cmd.correlation_id);
-            bool                           cmd_ok = true;
-            const bool permit_motion = heartbeat.permits_motion(drone::util::get_clock().now_ns());
 
-            switch (fc_cmd.command) {
-                case drone::ipc::FCCommandType::ARM: {
-                    DRONE_LOG_INFO("[Comms] FC cmd: ARM corr={:#x}", fc_cmd.correlation_id);
-                    // After a fallback, re-arm requires the FC to report disarmed.
-                    const bool was_armed = fc.receive_state().armed;
-                    cmd_ok               = (permit_motion || !was_armed) && fc.send_arm(true);
-                    if (cmd_ok && !was_armed) heartbeat.armed(fc_cmd.timestamp_ns);
-                    break;
-                }
-                case drone::ipc::FCCommandType::DISARM:
-                    DRONE_LOG_INFO("[Comms] FC cmd: DISARM corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok = fc.send_arm(false);
-                    if (cmd_ok) heartbeat.suspend();
-                    break;
-                case drone::ipc::FCCommandType::TAKEOFF:
-                    DRONE_LOG_INFO("[Comms] FC cmd: TAKEOFF to {:.1f}m corr={:#x}", fc_cmd.param1,
-                                   fc_cmd.correlation_id);
-                    cmd_ok = permit_motion && fc.send_takeoff(fc_cmd.param1);
-                    break;
-                case drone::ipc::FCCommandType::SET_MODE: {
-                    const auto mode = static_cast<uint8_t>(fc_cmd.param1);
-                    DRONE_LOG_INFO("[Comms] FC cmd: SET_MODE {} corr={:#x}", mode,
-                                   fc_cmd.correlation_id);
-                    // Mode 1 (Guided) can enable offboard motion.
-                    cmd_ok = (mode != 1 || permit_motion) && fc.send_mode(mode);
-                    if (cmd_ok && (mode == 2 || mode == 3)) heartbeat.suspend();
-                    break;
-                }
-                case drone::ipc::FCCommandType::RTL:
-                    DRONE_LOG_INFO("[Comms] FC cmd: RTL corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok = fc.send_mode(3);
-                    if (cmd_ok) heartbeat.suspend();
-                    break;
-                case drone::ipc::FCCommandType::LAND:
-                    DRONE_LOG_INFO("[Comms] FC cmd: LAND corr={:#x}", fc_cmd.correlation_id);
-                    cmd_ok = fc.send_mode(2);
-                    if (cmd_ok) heartbeat.suspend();
-                    break;
-                default: break;
-            }
-            if (!cmd_ok) {
-                ++send_fail_count;
-                DRONE_LOG_WARN("[Comms] FC command send FAILED: cmd={} seq={} "
-                               "(total failures: {})",
-                               static_cast<int>(fc_cmd.command), fc_cmd.sequence_id,
-                               send_fail_count);
-            }
-        }
-
-        drone::ipc::TrajectoryCmd cmd{};
-        const bool                received = traj_sub.receive(cmd);
-        auto                      now_ns   = drone::util::get_clock().now_ns();
-        if (received && cmd.valid && cmd.validate() &&
-            heartbeat.accepts(cmd.timestamp_ns, now_ns)) {
-            if (fc.send_trajectory(cmd.velocity_x, cmd.velocity_y, cmd.velocity_z,
-                                   cmd.target_yaw)) {
-                last_sent_traj = cmd;
-                now_ns         = drone::util::get_clock().now_ns();
-                heartbeat.forwarded(cmd.timestamp_ns, now_ns);
-            } else {
-                ++traj_send_fail;
-                if (traj_send_fail == 1 || traj_send_fail % 100 == 0) {
-                    DRONE_LOG_WARN("[Comms] Trajectory send failed (#{}); FC link may be degraded",
-                                   traj_send_fail);
-                }
-                now_ns = drone::util::get_clock().now_ns();
-            }
-        }
-
-        switch (heartbeat.tick(now_ns)) {
-            case drone::comms::HeartbeatAction::None: break;
-            case drone::comms::HeartbeatAction::Replay:
-                if (fc.send_trajectory(last_sent_traj.velocity_x, last_sent_traj.velocity_y,
-                                       last_sent_traj.velocity_z, last_sent_traj.target_yaw)) {
-                    heartbeat.replayed(drone::util::get_clock().now_ns());
-                } else {
-                    ++traj_send_fail;
-                    if (traj_send_fail == 1 || traj_send_fail % 100 == 0) {
-                        DRONE_LOG_WARN("[Comms] Heartbeat trajectory send failed (#{})",
-                                       traj_send_fail);
-                    }
-                }
-                break;
-            case drone::comms::HeartbeatAction::RequestHold: {
-                const auto age_ms = (now_ns - heartbeat.last_trajectory_ns()) / 1'000'000;
-                const bool held   = fc.send_mode(hold_mode);
-                heartbeat.hold_attempted(held, drone::util::get_clock().now_ns());
-                if (held) {
-                    DRONE_LOG_WARN("[Comms] Planner trajectory stale ({} ms); FC accepted Hold",
-                                   age_ms);
-                    hold_fail_count = 0;
-                } else {
-                    ++hold_fail_count;
-                    if (hold_fail_count == 1 || hold_fail_count % 100 == 0) {
-                        DRONE_LOG_ERROR("[Comms] Planner trajectory stale ({} ms); "
-                                        "FC Hold request failed (#{})",
-                                        age_ms, hold_fail_count);
-                    }
-                }
-                break;
-            }
-        }
+        drone::ipc::FCCommand     command{};
+        drone::ipc::TrajectoryCmd trajectory{};
+        if (!cmd_sub.receive(command)) command.valid = false;
+        if (!traj_sub.receive(trajectory)) trajectory.valid = false;
+        transmitter.tick(command, trajectory);
 
         // Log IPC latency from the thread that owns these receive() calls
         traj_sub.log_latency_if_due();
@@ -384,11 +272,14 @@ int main(int argc, char* argv[]) {
     DRONE_LOG_INFO("FC link: {}, GCS link: {}", fc_link->name(), gcs_link->name());
 
     // ── Publishers ──────────────────────────────────────────
-    auto fc_pub      = ctx.bus.advertise<drone::ipc::FCState>(drone::ipc::topics::FC_STATE);
+    auto fc_pub          = ctx.bus.advertise<drone::ipc::FCState>(drone::ipc::topics::FC_STATE);
+    auto hold_status_pub = ctx.bus.advertise<drone::ipc::TrajectoryHoldStatus>(
+        drone::ipc::topics::TRAJECTORY_HOLD_STATUS);
     auto gcs_cmd_pub = ctx.bus.advertise<drone::ipc::GCSCommand>(drone::ipc::topics::GCS_COMMANDS);
     auto mission_upload_pub =
         ctx.bus.advertise<drone::ipc::MissionUpload>(drone::ipc::topics::MISSION_UPLOAD);
-    if (!fc_pub->is_ready() || !gcs_cmd_pub->is_ready() || !mission_upload_pub->is_ready()) {
+    if (!fc_pub->is_ready() || !gcs_cmd_pub->is_ready() || !mission_upload_pub->is_ready() ||
+        !hold_status_pub->is_ready()) {
         DRONE_LOG_ERROR("Failed to create Comms publishers");
         return 1;
     }
@@ -409,12 +300,14 @@ int main(int argc, char* argv[]) {
     DRONE_LOG_INFO("Comms READY");
     drone::systemd::notify_ready();
 
+    std::atomic<uint64_t> hold_since_ns{0};
+
     // ── Launch threads ──────────────────────────────────────
     std::thread t1(fc_rx_thread, std::ref(*fc_link), std::ref(*fc_pub), std::ref(*fault_sub));
     auto        trajectory_max_age = std::chrono::milliseconds(ctx.cfg.get<int>(
         drone::cfg_key::comms::TRAJECTORY_MAX_AGE_MS, drone::comms::kDefaultTrajectoryMaxAgeMs));
     std::thread t2(fc_tx_thread, std::ref(*fc_link), std::ref(*traj_sub), std::ref(*fc_cmd_sub),
-                   trajectory_max_age);
+                   trajectory_max_age, std::ref(hold_since_ns));
     std::thread t3(gcs_rx_thread, std::ref(*gcs_link), std::ref(*gcs_cmd_pub));
     std::thread t4(gcs_tx_thread, std::ref(*gcs_link), std::ref(*pose_sub), std::ref(*mission_sub),
                    std::ref(*fc_sub));
@@ -430,6 +323,8 @@ int main(int argc, char* argv[]) {
         drone::systemd::notify_watchdog();
         std::this_thread::sleep_for(std::chrono::seconds(1));
         health_publisher.publish_snapshot();
+        const uint64_t hold_since = hold_since_ns.load(std::memory_order_acquire);
+        hold_status_pub->publish({drone::util::get_clock().now_ns(), hold_since});
 
         // IPC latency logging moved to owning threads (fc_rx, fc_tx, gcs_tx)
         // to avoid data races on LatencyTracker.

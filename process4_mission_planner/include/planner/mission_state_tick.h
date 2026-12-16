@@ -221,6 +221,10 @@ public:
         }
         last_tick_state_ = fsm.state();
 
+        if (fsm.state() != MissionState::LOITER) {
+            flight_state_.loiter_hold.reset();
+        }
+
         // No `default:` — exhaustive switch enables -Wswitch to catch new
         // MissionState values the moment they're added (CLAUDE.md safety rule).
         switch (fsm.state()) {
@@ -243,7 +247,9 @@ public:
             case MissionState::LAND: tick_land(fsm, fc_state); break;
             case MissionState::LOITER:
                 // Keep a deliberate pause distinct from a stalled planning loop.
-                if (fc_state.armed) publish_stop_trajectory(traj_pub, correlation_id);
+                if (fc_state.armed) {
+                    flight_state_.publish_loiter_hold(traj_pub, pose, correlation_id);
+                }
                 break;
             case MissionState::IDLE:
             case MissionState::EMERGENCY: break;  // no per-tick work

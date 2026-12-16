@@ -53,7 +53,7 @@ public:
     }
     [[nodiscard]] uint64_t last_trajectory_ns() const { return last_trajectory_ns_; }
 
-    /// A successful disarm, LAND or RTL takes precedence over the fallback.
+    /// Suspend trajectory forwarding for a priority flight-controller command.
     void suspend() { state_ = State::Suspended; }
 
     /// A successful new arm permits trajectories produced after that request.

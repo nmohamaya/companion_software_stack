@@ -697,14 +697,14 @@ unconfirmed approach warnings.
 
 ---
 
-### test_gcs_command_handler.cpp — 25 tests
+### test_gcs_command_handler.cpp — 21 tests
 
 **What it tests:** `GCSCommandHandler` — GCS command dispatch (RTL, LAND,
 MISSION_UPLOAD) with deduplication by timestamp and correlation ID propagation.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `GCSCommandHandlerTest` | 25 | RTL dispatch + FSM transition, LAND dispatch + land_sent flag, duplicate timestamp ignored, correlation ID persists, mission upload loads waypoints, disconnected subscriber ignored, PAUSE/RESUME commands, ABORT command, waypoint upload validation, geofence upload |
+| `GCSCommandHandlerTest` | 21 | RTL dispatch + FSM transition, LAND dispatch + land_sent flag, duplicate timestamp ignored, correlation ID persists, mission upload loads waypoints, disconnected subscriber ignored, pause position and heading, resume during regular LOITER, resume blocked during a comms Hold, ABORT command, waypoint upload validation, geofence upload |
 
 **Key files under test:** `planner/gcs_command_handler.h`
 
@@ -868,11 +868,14 @@ hover-fallback counter (Issue #645), and pure-pursuit look-ahead.
 
 ## P5 — Comms
 
-### test_comms_heartbeat.cpp — 6 tests
+### test_comms_heartbeat.cpp — 12 tests
 
 Covers trajectory age at the source, periodic replay before the deadline,
 Hold at the deadline, rejected Hold retries, continued Hold after planner
-input resumes, and fresh motion after a new successful arm.
+input resumes, and fresh motion after a new successful arm. Transmit-loop
+tests cover rejected LAND and RTL with no stop packet, commands after a
+planner restart, stale command rejection and planner escalation after a short
+comms Hold.
 
 
 ### test_comms.cpp — 13 tests
