@@ -2,7 +2,7 @@
 # Process 5 — Comms: flight controller link (MAVLink), ground station telemetry.
 #
 # No launch dependencies — can start independently.
-# Cascade: if comms dies, mission_planner and payload_manager are restarted.
+# Mission planner and payload manager follow the comms service lifecycle.
 
 [Unit]
 Description=Drone Communications (P5)
@@ -16,6 +16,10 @@ StartLimitIntervalSec=30s
 Type=notify
 NotifyAccess=main
 ExecStart=/opt/drone/bin/comms --config /etc/drone/config.json --json-logs
+# Requeue stopped consumers after READY=1 while the stack is running.
+ExecStartPost=-/bin/sh -ec 'if /usr/bin/systemctl --quiet is-active drone-stack.target; then \
+    /usr/bin/systemctl --no-block --job-mode=fail start drone-mission-planner.service drone-payload-manager.service; \
+fi'
 Restart=on-failure
 RestartSec=2s
 WatchdogSec=10s

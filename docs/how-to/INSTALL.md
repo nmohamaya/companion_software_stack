@@ -570,6 +570,37 @@ bash deploy/install_dependencies.sh --all
 
 ---
 
+### systemd recovery checklist
+
+1. Run the dependency test as root in a disposable, cgroup-enabled container
+   with systemd as PID 1 and Python 3 installed.
+
+   ```bash
+   bash tests/test_systemd_recovery.sh
+   ```
+
+   The test uses the shipped unit graph with lightweight workers that send
+   readiness and watchdog notifications. It kills each worker in turn,
+   verifies that all seven return to active, and checks which instances
+   restarted. It also checks a clean system-monitor exit, an explicit comms
+   restart, an explicit perception stop and shutdown through the target.
+
+2. Before deploying to a vehicle, run a smoke test with the companion binaries
+   and the deployment configuration on a bench with the flight controller
+   disarmed. Start `drone-stack.target` and check all seven services.
+
+   ```bash
+   systemctl status 'drone-*.service'
+   ```
+
+   Repeat the crash test for video capture, SLAM/VIO and comms using
+   `systemctl kill --kill-who=main --signal=SIGKILL drone-<worker>.service`.
+   Confirm all seven workers are active again. Check the journal and the
+   [restart table in ADR-004](../adr/ADR-004-process-thread-watchdog-architecture.md#25-layer-3--os-supervisor-issue-83)
+   to verify which workers restarted.
+
+---
+
 ## 9. Build System Reference
 
 ### CMake Configure Summary

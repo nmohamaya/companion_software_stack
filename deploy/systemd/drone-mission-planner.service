@@ -2,7 +2,7 @@
 # Process 4 — Mission Planner: waypoint tracking, contingency logic.
 #
 # Depends on comms (FC link) and slam_vio_nav (pose).
-# BindsTo ensures mission_planner stops AND restarts with its dependencies.
+# The service stops when either producer goes down.
 
 [Unit]
 Description=Drone Mission Planner (P4)

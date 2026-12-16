@@ -2,7 +2,7 @@
 # Process 6 — Payload Manager: gimbal, camera trigger, payload actuation.
 #
 # Depends on comms for FC commands.
-# BindsTo ensures payload_manager stops AND restarts with comms.
+# The service stops when comms goes down.
 
 [Unit]
 Description=Drone Payload Manager (P6)

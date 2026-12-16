@@ -242,7 +242,7 @@
 1. Supervisor lives in P7 — co-located with health metrics
 2. Backend-independent — heartbeats use atomics (no Zenoh), PID polling works in SHM-only mode
 3. Lightweight — one `atomic_store(relaxed)` per loop (~1 ns on ARM)
-4. systemd uses `BindsTo=` (not `Requires=`) so dependents are stopped when dependencies stop or disappear; combined with `Restart=on-failure`, systemd restarts each unit independently
+4. systemd uses `BindsTo=` to stop consumers when a producer goes down. A recovered producer queues its consumers after it reports readiness. The target stays active during recovery.
 
 **Issues:** #88 (epic), #89, #90, #91, #92, #83  
 **PRs:** #94, #96, #100, #101, #102, #107  

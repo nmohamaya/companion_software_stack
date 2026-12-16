@@ -356,12 +356,8 @@ Keeping the supervisor inside Process 7 means:
 2. No additional binary to deploy/manage.
 3. Health metrics (CPU, temperature) and process supervision are co-located,
    enabling decisions like "don't restart if thermal zone is CRITICAL."
-4. When Layer 3 (systemd) is added, it manages exactly one unit
-   (`system_monitor.service`) which supervises the rest.
-
-The trade-off is that Process 7 itself is a SPOF — if it crashes, the
-entire stack is unsupervised. Layer 3 (systemd) addresses this by
-auto-restarting Process 7 with `Restart=always`.
+4. Installations that run the stack under systemd use the independent
+   process units described in §2.5. P7 reports health in that deployment.
 
 #### Stack Status Model
 
@@ -422,15 +418,33 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 
 - Each process is a separate systemd service: `drone-video-capture.service`,
   `drone-perception.service`, etc.
-- Services use `After=` directives matching the dependency graph.
-- `Restart=on-failure` + `RestartSec=2s` for all services.
-- `drone-stack.target` groups all 7 for `systemctl start/stop drone-stack.target`.
-- Process 7 (`drone-system-monitor.service`) uses `Type=notify` and
-  `WatchdogSec=10` with `sd_notify(0, "WATCHDOG=1")` in the health loop.
-- P7 runs in **monitor-only** mode (no `--supervised`): health telemetry,
-  liveliness monitoring, `SystemHealth` publishing. It does NOT
-  fork+exec child processes when deployed under systemd.
-- Cascade restarts are expressed via `PartOf=` directives.
+- Each process uses a two-second restart delay. P7 uses `Restart=always`.
+  The other six services use `Restart=on-failure`.
+- `drone-stack.target` starts the seven services through `Wants=` and stays
+  active during service recovery. Each service belongs to the target through
+  `PartOf=`, which propagates an explicit target stop.
+- Each consumer uses `After=` to wait for its producers to report readiness
+  and `BindsTo=` to stop when a required producer goes down.
+- The video, SLAM and comms services queue starts for their direct consumers
+  from `ExecStartPost=` after `READY=1` when the stack target is active.
+  The asynchronous start lets systemd finish the producer's startup before
+  starting its consumers. `--job-mode=fail` preserves an overlapping stop job.
+- P7 uses `Type=notify` and sends `WATCHDOG=1` from its health loop.
+  It runs in monitor-only mode, reporting liveliness and publishing
+  `SystemHealth`.
+
+| Failed service | Services receiving new instances after recovery |
+|----------------|-------------------------------------------------|
+| Video capture | Video capture, SLAM/VIO, perception, mission planner |
+| SLAM/VIO | SLAM/VIO, perception, mission planner |
+| Comms | Comms, mission planner, payload manager |
+| Perception, mission planner, payload manager or system monitor | The failed service |
+
+SLAM consumes stereo frames from video capture. Perception consumes both
+video and SLAM pose. Mission planning depends on SLAM and comms, and payload
+management depends on comms. The system monitor starts after the other six.
+
+[Deployment recovery checklist](../how-to/INSTALL.md#systemd-recovery-checklist)
 
 The `--supervised` fork+exec mode remains available for non-systemd
 deployments (development, `launch_all.sh`, containers without systemd).
