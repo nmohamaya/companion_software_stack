@@ -1156,13 +1156,14 @@ int main(int argc, char* argv[]) {
                                       pose.quality);
         }();
 
-        // ── 6. Fault execute ────────────────────────────────
-        fault_exec.execute(fault, fsm, send_fc, *traj_pub, state_tick.flight_state(), now_ns);
-        fault_exec.log_new_faults(fault.active_faults);
+        // ── 6. GCS commands ─────────────────────────────────
+        // Give operator LAND precedence over a Hold timeout on the same tick.
+        gcs_handler.process(*gcs_sub, *mission_upload_sub, fsm, send_fc, *traj_pub, flight_state,
+                            pose, diag);
 
-        // ── 7. GCS commands ─────────────────────────────────
-        gcs_handler.process(*gcs_sub, *mission_upload_sub, fsm, send_fc, *traj_pub,
-                            state_tick.flight_state(), pose, diag);
+        // ── 7. Fault execute ────────────────────────────────
+        fault_exec.execute(fault, fsm, send_fc, *traj_pub, flight_state, now_ns);
+        fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,

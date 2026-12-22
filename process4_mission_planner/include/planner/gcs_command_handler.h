@@ -148,6 +148,12 @@ public:
                 break;
 
             case drone::ipc::GCSCommandType::MISSION_UPLOAD: {
+                if (flight_state.trajectory_hold_active) {
+                    DRONE_LOG_WARN("[Planner] MISSION_UPLOAD rejected — FC Hold active corr={:#x}",
+                                   gcs_cmd.correlation_id);
+                    ++state_rejected_count_;
+                    break;
+                }
                 process_mission_upload(upload_sub, fsm, gcs_cmd.correlation_id, diag);
                 break;
             }

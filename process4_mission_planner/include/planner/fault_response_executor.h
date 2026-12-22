@@ -26,7 +26,11 @@ public:
     void execute(const FaultState& fault, MissionFSM& fsm, const FCSendFn& send_fc,
                  drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub,
                  SharedFlightState& flight_state, uint64_t now_ns) {
-        const auto state      = fsm.state();
+        const auto state = fsm.state();
+        // LAND owns the flight-controller mode while descending, even if Comms
+        // is still retrying the request. An automatic RTL must not replace it.
+        if (state == MissionState::LAND && fault.recommended_action == FaultAction::RTL) return;
+
         const bool comms_hold = flight_state.trajectory_hold_active &&
                                 fault.recommended_action == FaultAction::LOITER &&
                                 state != MissionState::RTL && state != MissionState::LAND &&

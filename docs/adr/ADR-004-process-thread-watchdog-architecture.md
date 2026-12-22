@@ -232,6 +232,8 @@ using the position and heading recorded when the hold began. Comms publishes
 the latched trajectory Hold on `/trajectory_hold_status`. The planner reports
 `FAULT_PLANNER_STALL` and starts its LOITER escalation timer as soon as it sees
 the latch, including when a stall is shorter than its thread-watchdog deadline.
+An operator LAND takes precedence over automatic RTL, including while Comms
+retries LAND. The planner rejects mission uploads while that Hold is latched.
 
 The planner still records its watchdog fault and runs its existing escalation
 when its loop is responsive. The flight controller retains its own failsafes if

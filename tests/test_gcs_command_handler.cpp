@@ -1,6 +1,10 @@
 // tests/test_gcs_command_handler.cpp
 // Unit tests for GCSCommandHandler (Issue #154).
+#include "planner/fault_response_executor.h"
 #include "planner/gcs_command_handler.h"
+#include "planner/mission_state_tick.h"
+#include "planner/obstacle_avoider_3d.h"
+#include "planner/planner_factory.h"
 
 #include <limits>
 #include <string>
@@ -205,6 +209,90 @@ TEST_F(GCSCommandHandlerTest, MissionUploadLoadsWaypoints) {
     // Mission should be loaded and FSM should still be in NAVIGATE
     EXPECT_EQ(fsm.total_waypoints(), 2u);
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+}
+
+TEST_F(GCSCommandHandlerTest, MissionUploadDuringCommsHoldKeepsCurrentMissionInLoiter) {
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    fsm.on_loiter();
+    MissionStateTick tick(StateTickConfig{10.0f, 1.5f, 0.5f, 5});
+    tick.flight_state().trajectory_hold_active = true;
+
+    MissionUpload upload{};
+    upload.valid         = true;
+    upload.timestamp_ns  = 200;
+    upload.num_waypoints = 1;
+    upload.waypoints[0]  = {10, 4, 5, 0, 2, 3, true};
+    upload_sub.set(upload);
+    GCSCommand cmd{};
+    cmd.timestamp_ns = 100;
+    cmd.command      = GCSCommandType::MISSION_UPLOAD;
+    cmd.valid        = true;
+    gcs_sub.set(cmd);
+
+    auto diag = make_diag();
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, tick.flight_state(), pose, diag);
+
+    // The uploaded waypoint is already at the current pose. Leaving LOITER
+    // would let the next tick advance it and trigger the payload.
+    auto                planner = create_path_planner("dstar_lite").value();
+    auto                avoider = create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
+    StaticObstacleLayer obstacles;
+    MockPublisher<PayloadCommand> payload_pub;
+    FCState                       fc{};
+    fc.armed   = true;
+    fc.rel_alt = 5.0f;
+    tick.tick(fsm, pose, fc, {}, *planner, nullptr, *avoider, obstacles, traj_pub, payload_pub,
+              send_fc, 0, diag);
+
+    EXPECT_EQ(fsm.state(), MissionState::LOITER);
+    ASSERT_NE(fsm.current_waypoint(), nullptr);
+    EXPECT_FLOAT_EQ(fsm.current_waypoint()->y, 0.0f);
+    EXPECT_FALSE(fsm.current_waypoint()->trigger_payload);
+    EXPECT_EQ(handler.state_rejected_count(), 1u);
+    EXPECT_TRUE(fc_calls.empty());
+    EXPECT_TRUE(payload_pub.messages().empty());
+}
+
+TEST_F(GCSCommandHandlerTest, CommsHoldTimeoutDoesNotReplaceOperatorLand) {
+    constexpr uint64_t start_ns   = 1'000'000'000;
+    constexpr uint64_t timeout_ns = 30'000'000'000;
+    FaultConfig        fault_config;
+    fault_config.loiter_escalation_timeout_ns = timeout_ns;
+    FaultManager          fault_manager(fault_config);
+    FaultResponseExecutor executor;
+    FCState               fc{};
+    fc.armed             = true;
+    fc.connected         = true;
+    fc.battery_remaining = 80.0f;
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    flight_state.trajectory_hold_active = true;
+    fault_manager.set_planner_stall(true);
+
+    const auto enter_hold = fault_manager.evaluate({}, fc, start_ns, start_ns);
+    ASSERT_EQ(enter_hold.recommended_action, FaultAction::LOITER);
+    executor.execute(enter_hold, fsm, send_fc, traj_pub, flight_state, start_ns);
+    ASSERT_EQ(fsm.state(), MissionState::LOITER);
+
+    const auto timeout = fault_manager.evaluate({}, fc, start_ns + timeout_ns + 1,
+                                                start_ns + timeout_ns + 1);
+    ASSERT_EQ(timeout.recommended_action, FaultAction::RTL);
+
+    // Accept the operator intent before executing the automatic fault response
+    // for this tick. No FC acknowledgement has arrived and the FC is armed.
+    GCSCommand cmd{};
+    cmd.timestamp_ns = start_ns + timeout_ns;
+    cmd.command      = GCSCommandType::LAND;
+    cmd.valid        = true;
+    gcs_sub.set(cmd);
+    auto diag = make_diag();
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
+    executor.execute(timeout, fsm, send_fc, traj_pub, flight_state, start_ns + timeout_ns + 1);
+
+    EXPECT_EQ(fsm.state(), MissionState::LAND);
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls[0].cmd, FCCommandType::LAND);
 }
 
 // ═══════════════════════════════════════════════════════════
