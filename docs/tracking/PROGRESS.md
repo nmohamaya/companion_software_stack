@@ -4408,3 +4408,14 @@ regression coverage for exit propagation and later-job execution after failure.
 ---
 
 *Last updated after Improvement #122. See [tests/TESTS.md](../../tests/TESTS.md) for current test counts and scenario inventory.*
+
+## December 2026 — SLAM / VIO hardening
+
+### 2026-12-16 — Coherent VIO pose handoff (Issue #854)
+
+The VIO worker now passes complete poses through the existing triple buffer.
+The health logger reads its own compact summary. The publisher sends the
+last valid pose at its existing cadence and preserves its source timestamp.
+
+`pose_handoff.h` defines both handoffs. The VIO tests cover initialization,
+repeated reads, and consistency under concurrent writes.

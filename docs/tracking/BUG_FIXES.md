@@ -1094,6 +1094,22 @@ Bumped `timeout_s` 180 → 240 s.  Path budget for east detour: ~150 m flight at
 
 ---
 
+### 2026-12-16 — Concurrent VIO pose publication could tear a sample (Issue #854)
+
+| Field | Detail |
+|-------|--------|
+| Severity | High |
+| Affected code | `process3_slam_vio_nav/src/main.cpp`, `process3_slam_vio_nav/include/slam/pose_handoff.h` |
+| Found by | December concurrency audit |
+
+Two successive VIO writes could cycle back to the slot still being copied
+by a reader. Separate triple buffers now hand off full poses to the publisher
+and summaries to the health logger. The publisher keeps the latest complete
+pose with its original timestamp.
+
+Repeated writer and reader activity in `PoseHandoffTest` checks that all
+fields come from the same frame and that both readers wait for a valid sample.
+
 ### Fix #1 — VIO Pose Publisher Use-After-Free Race Condition
 
 **Date:** 2026-02-23
