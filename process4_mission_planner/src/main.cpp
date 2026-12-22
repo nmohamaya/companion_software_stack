@@ -1151,8 +1151,11 @@ int main(int argc, char* argv[]) {
             drone::util::ScopedDiagTimer              t(diag, "FaultEval");
             std::optional<drone::util::ScopedLatency> bench_fault;
             if (profiler_ptr) bench_fault.emplace(*profiler_ptr, "FaultEval");
-            return fault_mgr.evaluate(sys_health, fc_state, pose.timestamp_ns, now_ns,
-                                      pose.quality);
+            const auto mission_state    = fsm.state();
+            const bool monitor_required = mission_state != drone::ipc::MissionState::IDLE &&
+                                          mission_state != drone::ipc::MissionState::PREFLIGHT;
+            return fault_mgr.evaluate(sys_health, fc_state, pose.timestamp_ns, now_ns, pose.quality,
+                                      monitor_required);
         }();
 
         // ── 6. GCS commands ─────────────────────────────────

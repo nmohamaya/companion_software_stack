@@ -9,6 +9,7 @@ Description=Drone Communications (P5)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
 After=network-online.target
+OnFailure=drone-service-failure@%n.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 

@@ -961,3 +961,39 @@ TEST(FaultFlagsStringTest, NewFaultBitsHaveSymbolicNames) {
     EXPECT_NE(both_s.find("FAULT_PLANNER_STALL"), std::string::npos);
     EXPECT_EQ(both_s.find("FAULT_UNKNOWN"), std::string::npos);
 }
+
+TEST(FaultManagerTest, MissingMonitorHealthEscalatesOnlyAfterAirborneGrace) {
+    FaultManager   mgr(default_cfg());
+    const uint64_t start = 1'000 * S;
+    const auto     fc    = make_fc_ok();
+
+    EXPECT_EQ(mgr.evaluate({}, fc, start, start).recommended_action, FaultAction::NONE);
+    auto airborne = mgr.evaluate({}, fc, start, start, 2, true);
+    EXPECT_FALSE(airborne.active_faults & FAULT_SYSTEM_MONITOR_LOST);
+    const auto late = start + 3 * S + 1;
+    auto       lost = mgr.evaluate({}, fc, late, late, 2, true);
+    EXPECT_TRUE(lost.active_faults & FAULT_SYSTEM_MONITOR_LOST);
+    EXPECT_EQ(lost.recommended_action, FaultAction::LOITER);
+}
+
+TEST(FaultManagerTest, StaleMonitorHealthUsesItsLastTimestampAndIgnoresOldConditions) {
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    const auto   fc     = make_fc_ok();
+    const auto   start  = health.timestamp_ns;
+    EXPECT_EQ(mgr.evaluate(health, fc, start, start, 2, true).recommended_action,
+              FaultAction::NONE);
+
+    const auto late     = start + 3 * S + 1;
+    health.thermal_zone = 3;
+    auto lost           = mgr.evaluate(health, fc, late, late, 2, true);
+    EXPECT_TRUE(lost.active_faults & FAULT_SYSTEM_MONITOR_LOST);
+    EXPECT_FALSE(lost.active_faults & FAULT_THERMAL_CRITICAL);
+    EXPECT_EQ(lost.recommended_action, FaultAction::LOITER);
+
+    health.thermal_zone = 0;
+    health.timestamp_ns = late;
+    auto recovered      = mgr.evaluate(health, fc, late, late, 2, true);
+    EXPECT_FALSE(recovered.active_faults & FAULT_SYSTEM_MONITOR_LOST);
+    EXPECT_EQ(recovered.recommended_action, FaultAction::LOITER);
+}

@@ -11,6 +11,7 @@ PartOf=drone-stack.target
 ConditionPathExists=!/etc/drone/disabled/drone-slam-vio-nav.service
 After=network-online.target drone-video-capture.service
 BindsTo=drone-video-capture.service
+OnFailure=drone-service-failure@%n.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 

@@ -323,7 +323,8 @@ enum class FaultType : uint32_t {
     /// disarm).  Distinct from FAULT_STUCK which is the navigation
     /// stuck-detector (#503) firing on lack of progress, not on a
     /// blocked planner thread.
-    FAULT_PLANNER_STALL = 1 << 14,
+    FAULT_PLANNER_STALL       = 1 << 14,
+    FAULT_SYSTEM_MONITOR_LOST = 1 << 15,
 };
 
 /// Bitwise operators for FaultType bitmask usage with uint32_t.
@@ -375,6 +376,7 @@ inline std::string fault_flags_string(uint32_t flags) {
         {static_cast<uint32_t>(FaultType::FAULT_FC_PREFLIGHT_TIMEOUT),
          "FAULT_FC_PREFLIGHT_TIMEOUT"},
         {static_cast<uint32_t>(FaultType::FAULT_PLANNER_STALL), "FAULT_PLANNER_STALL"},
+        {static_cast<uint32_t>(FaultType::FAULT_SYSTEM_MONITOR_LOST), "FAULT_SYSTEM_MONITOR_LOST"},
     };
     uint32_t known = 0;
     for (const auto& f : kFlags) {
