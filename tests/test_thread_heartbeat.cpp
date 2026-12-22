@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstring>
 #include <future>
 #include <mutex>
@@ -402,6 +403,51 @@ TEST_F(ThreadHeartbeatTest, BlockedNoncriticalDiagnosticsCannotHideALaterCritica
     EXPECT_FALSE(with_only_noncritical);
     ASSERT_TRUE(with_critical);
     EXPECT_STREQ(with_critical->name, "fc_tx");
+}
+
+TEST_F(ThreadHeartbeatTest, PersistentCriticalStallAbortsAfterGrace) {
+    EXPECT_EXIT(
+        {
+            auto& registry = ThreadHeartbeatRegistry::instance();
+            registry.touch(registry.register_thread("blocked_worker", true));
+            ThreadWatchdog::Config config(25ms, 5ms);
+            config.critical_stall_grace = 50ms;
+            ThreadWatchdog watchdog(config);
+            std::this_thread::sleep_for(2s);
+            std::_Exit(1);
+        },
+        ::testing::KilledBySignal(SIGABRT), "");
+}
+
+TEST_F(ThreadHeartbeatTest, BlockedDiagnosticsCannotDelayCriticalAbortDeadline) {
+    EXPECT_EXIT(
+        {
+            auto&                  registry = ThreadHeartbeatRegistry::instance();
+            const auto             worker   = registry.register_thread("blocked_worker", true);
+            ThreadWatchdog::Config config(25ms, 5ms);
+            config.critical_stall_grace = 50ms;
+            ThreadWatchdog watchdog(config);
+            watchdog.set_stuck_callback([](const ThreadHeartbeat&) {
+                std::fputs("diagnostic callback blocked\n", stderr);
+                std::this_thread::sleep_for(2s);
+            });
+            registry.touch(worker);
+            std::this_thread::sleep_for(500ms);
+            std::_Exit(1);
+        },
+        ::testing::KilledBySignal(SIGABRT), "diagnostic callback blocked");
+}
+
+TEST_F(ThreadHeartbeatTest, NoncriticalStallDoesNotAbortWithRecoveryEnabled) {
+    auto& registry = ThreadHeartbeatRegistry::instance();
+    registry.touch(registry.register_thread("degraded_worker", false));
+    ThreadWatchdog::Config config(25ms, 5ms);
+    config.critical_stall_grace = 50ms;
+    ThreadWatchdog watchdog(config);
+    std::this_thread::sleep_for(150ms);
+
+    ASSERT_EQ(watchdog.get_stuck_threads().size(), 1u);
+    EXPECT_FALSE(watchdog.critical_stuck_thread());
 }
 
 TEST_F(ThreadHeartbeatTest, WatchdogIgnoresUnstartedThread) {

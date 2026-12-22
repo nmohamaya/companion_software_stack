@@ -313,7 +313,7 @@ int main(int argc, char* argv[]) {
                    std::ref(*fc_sub));
 
     // ── Thread watchdog + health publisher ──────────────────
-    drone::util::ThreadWatchdog watchdog;
+    drone::util::ThreadWatchdog watchdog(drone::systemd::thread_watchdog_config());
     auto                        thread_health_pub =
         ctx.bus.advertise<drone::ipc::ThreadHealth>(drone::ipc::topics::THREAD_HEALTH_COMMS);
     drone::util::ThreadHealthPublisher health_publisher(*thread_health_pub, "comms", watchdog);

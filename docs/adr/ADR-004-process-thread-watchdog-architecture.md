@@ -490,10 +490,14 @@ Layer 3 is purely additive — no changes to Layers 1–2.
 
 The following table documents every thread registered with the heartbeat
 system (Phase 2, #90), its criticality designation, and the rationale.
-A **critical** thread triggers process self-termination when stuck; a
-**non-critical** thread logs a warning, marks its own thread state as
-unhealthy, and the system monitor may report the overall stack as
-DEGRADED while the process continues operating.
+A **critical** thread stall causes systemd to restart the process after the
+watchdog timeout. Without an active systemd watchdog, the process exits with
+`SIGABRT` after five additional seconds of continuous critical stall. A
+dedicated recovery loop enforces that deadline independently of diagnostics. This
+gives the planner callback time to diagnose and report a stall while Comms
+enforces its own trajectory deadline. In `--supervised` mode the process
+manager reaps and restarts the failed worker. A **non-critical** stall is
+reported as unhealthy while the process continues operating.
 
 | Process | Thread Name | Critical | Rationale |
 |---------|-------------|:--------:|-----------|
@@ -517,7 +521,7 @@ DEGRADED while the process continues operating.
 | **P6 Payload Manager** | `payload_loop` | No | Payload actuation — non-essential for flight safety |
 | **P7 System Monitor** | `health_loop` | No | Health reporting — loss disables monitoring but does not affect flight control |
 
-**Summary:** 15 threads total — 11 critical, 4 non-critical.
+**Summary:** 19 threads total (15 critical and 4 non-critical).
 
 **Design principles applied:**
 

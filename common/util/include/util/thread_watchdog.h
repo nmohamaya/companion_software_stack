@@ -16,6 +16,7 @@
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -37,6 +38,10 @@ public:
         /// Default: 1 second.
         std::chrono::milliseconds scan_interval = std::chrono::milliseconds{1000};
 
+        /// When set, terminate after this much continuous critical unhealth.
+        /// Leave empty when systemd owns restart decisions.
+        std::optional<std::chrono::milliseconds> critical_stall_grace;
+
         Config() = default;
         Config(std::chrono::milliseconds thresh, std::chrono::milliseconds interval)
             : stuck_threshold(thresh), scan_interval(interval) {}
@@ -49,6 +54,15 @@ public:
     /// Construct and start the watchdog scan thread.
     explicit ThreadWatchdog(Config cfg) : cfg_(cfg), running_(true) {
         scan_thread_ = std::thread([this] { scan_loop(); });
+        if (cfg_.critical_stall_grace) {
+            try {
+                recovery_thread_ = std::thread([this] { recovery_loop(); });
+            } catch (...) {
+                running_.store(false, std::memory_order_relaxed);
+                scan_thread_.join();
+                throw;
+            }
+        }
     }
 
     /// Construct with defaults: 5s stuck threshold, 1s scan interval.
@@ -57,6 +71,7 @@ public:
     /// Stop the scan thread and join.
     ~ThreadWatchdog() {
         running_.store(false, std::memory_order_relaxed);
+        if (recovery_thread_.joinable()) recovery_thread_.join();
         if (scan_thread_.joinable()) {
             scan_thread_.join();
         }
@@ -105,21 +120,18 @@ private:
     void scan_loop() {
         while (running_.load(std::memory_order_relaxed)) {
             scan_once();
+            wait_for_next_scan();
+        }
+    }
 
-            // Sleep in small increments so we can exit quickly.
-            // Use min(remaining, 50ms) so sub-50ms scan intervals are honored.
-            const auto deadline = get_clock().now() + cfg_.scan_interval;
-            while (running_.load(std::memory_order_relaxed)) {
-                const auto now       = get_clock().now();
-                auto       remaining = deadline - now;
-                if (remaining <= std::chrono::milliseconds::zero()) {
-                    break;
-                }
-                const auto sleep_duration = std::min(
-                    remaining, std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                   std::chrono::milliseconds(50)));
-                std::this_thread::sleep_for(sleep_duration);
-            }
+    void wait_for_next_scan() const {
+        const auto deadline  = get_clock().now() + cfg_.scan_interval;
+        const auto max_sleep = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::milliseconds(50));
+        while (running_.load(std::memory_order_relaxed)) {
+            const auto remaining = deadline - get_clock().now();
+            if (remaining <= std::chrono::milliseconds::zero()) return;
+            std::this_thread::sleep_for(std::min(remaining, max_sleep));
         }
     }
 
@@ -167,9 +179,29 @@ private:
         }
     }
 
+    void recovery_loop() {
+        const auto grace = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::max(*cfg_.critical_stall_grace, std::chrono::milliseconds::zero()));
+        std::optional<uint64_t> stuck_since_ns;
+        while (running_.load(std::memory_order_relaxed)) {
+            if (critical_stuck_thread()) {
+                const auto now_ns = get_clock().now_ns();
+                if (!stuck_since_ns || now_ns < *stuck_since_ns) stuck_since_ns = now_ns;
+                if (now_ns - *stuck_since_ns >= static_cast<uint64_t>(grace.count())) {
+                    // This path cannot call the logger or a diagnostic callback.
+                    std::abort();
+                }
+            } else {
+                stuck_since_ns.reset();
+            }
+            wait_for_next_scan();
+        }
+    }
+
     Config            cfg_;
     std::atomic<bool> running_{false};
     std::thread       scan_thread_;
+    std::thread       recovery_thread_;
 
     mutable std::mutex cb_mutex_;
     StuckCallback      callback_;
