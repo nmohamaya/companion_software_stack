@@ -476,16 +476,27 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 | Perception, mission planner, payload manager or system monitor | The failed service |
 
 P7 combines process liveliness with the seven `ThreadHealth` streams.
-Reports older than three seconds, including absent reports after the same
-startup grace, mark the process's thread health stale. `SystemHealth`
+A newly observed process reports `STARTING` until it supplies current
+worker health or the three-second startup grace expires. After the grace,
+missing reports and reports older than three seconds are `STALE`. `SystemHealth`
 reports the first affected worker per process and retains a separate
 process liveness flag. A critical worker stall or stale report from comms
 or SLAM raises `critical_failure`. A critical worker stall or stale report
 from perception takes the planner's existing perception-dead path.
+Comms readiness requires heartbeats from `fc_rx` and `fc_tx`. SLAM requires
+`pose_publisher` and, in VIO mode, `imu_reader` and `vio_pipeline`.
+
+P4 holds ARM and takeoff until it has fresh FC telemetry and P7 reports
+that comms and SLAM are alive with usable worker health. Active faults
+severe enough to require LOITER or a stronger response also hold preflight.
+P4 starts the airborne escalation latch after preflight, so a resolved
+startup fault cannot trigger a later maneuver. The ARM window and takeoff
+settle counter use distinct FC timestamps. P4 publishes TAKEOFF on the
+same tick that accepts the last required observation.
 
 The v5 `SystemHealth` payload appends thread fault details to the v4
-payload. Current readers accept the legacy payload and default its thread
-fields to healthy. Deploy the changed publisher and readers together.
+payload. Current readers accept the legacy payload and mark its worker
+health `UNKNOWN`. Liveness in a v4 report supplies no worker readiness.
 
 SLAM consumes stereo frames from video capture. Perception consumes both
 video and SLAM pose. Mission planning depends on SLAM and comms, and payload

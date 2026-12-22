@@ -1,5 +1,6 @@
 // tests/test_fault_manager.cpp
 // Unit tests for FaultManager graceful-degradation engine.
+#include "ipc/raw_serializer.h"
 #include "monitor/systemd_failures.h"
 #include "planner/fault_manager.h"
 
@@ -99,6 +100,88 @@ TEST(FaultManagerTest, CriticalProcessDeath) {
 
     EXPECT_EQ(result.recommended_action, FaultAction::LOITER);
     EXPECT_TRUE(result.active_faults & FAULT_CRITICAL_PROCESS);
+}
+
+TEST(FaultManagerTest, StartupWorkerLossClearsBeforeFlightButLatchesInFlight) {
+    using drone::ipc::ThreadHealthState;
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    auto         fc     = make_fc_ok();
+    auto         now    = health.timestamp_ns;
+    fc.armed            = false;
+    add_process(health, "slam_vio_nav", true);
+    auto evaluate_preflight = [&] {
+        return mgr.evaluate(health, fc, now, now, 2, false, true);
+    };
+
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+    EXPECT_EQ(evaluate_preflight().active_faults, FAULT_NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));  // Comms has not announced itself.
+
+    add_process(health, "comms", true);
+    health.thread_faults[1].state = ThreadHealthState::STARTING;
+    health.timestamp_ns           = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    health.thread_faults[1].state = ThreadHealthState::STALE;
+    health.critical_failure       = true;
+    health.timestamp_ns           = now += 4 * S;
+    const auto delayed_start      = evaluate_preflight();
+    EXPECT_TRUE(delayed_start.active_faults & FAULT_CRITICAL_PROCESS);
+    EXPECT_EQ(delayed_start.recommended_action, FaultAction::LOITER);
+    EXPECT_EQ(mgr.high_water_mark(), FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    health.thread_faults[1].state = ThreadHealthState::HEALTHY;
+    health.critical_failure       = false;
+    health.timestamp_ns           = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
+    EXPECT_TRUE(mgr.critical_workers_ready(now));
+    EXPECT_FALSE(mgr.critical_workers_ready(now + 4 * S));  // Stale P7 report.
+
+    health.thermal_zone = 3;
+    health.timestamp_ns = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::RTL);
+    EXPECT_EQ(mgr.high_water_mark(), FaultAction::NONE);
+    health.thermal_zone = 0;
+    health.timestamp_ns = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
+
+    fc.armed                      = true;
+    health.thread_faults[1].state = ThreadHealthState::STALE;
+    health.critical_failure       = true;
+    health.timestamp_ns           = ++now;
+    auto airborne                 = mgr.evaluate(health, fc, now, now, 2, true);
+    EXPECT_TRUE(airborne.active_faults & FAULT_CRITICAL_PROCESS);
+    EXPECT_EQ(airborne.recommended_action, FaultAction::LOITER);
+
+    health.thread_faults[1].state = ThreadHealthState::HEALTHY;
+    health.critical_failure       = false;
+    health.timestamp_ns           = now += 31 * S;
+    airborne                      = mgr.evaluate(health, fc, now, now, 2, true);
+    EXPECT_EQ(airborne.active_faults, FAULT_NONE);
+    EXPECT_EQ(airborne.recommended_action, FaultAction::RTL);
+}
+
+TEST(FaultManagerTest, LegacyProcessLivenessDoesNotEstablishWorkerReadiness) {
+    using drone::ipc::RawSerializer;
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    add_process(health, "comms", true);
+    add_process(health, "slam_vio_nav", true);
+    const auto   bytes = RawSerializer<SystemHealth>{}.serialize(health);
+    SystemHealth legacy{};
+    ASSERT_TRUE(RawSerializer<SystemHealth>{}.deserialize(
+        bytes.data(), drone::ipc::kLegacySystemHealthSize, legacy));
+    const auto now = health.timestamp_ns;
+    const auto fc  = make_fc_ok();
+    EXPECT_EQ(mgr.evaluate(legacy, fc, now, now).recommended_action, FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    ++health.timestamp_ns;
+    EXPECT_EQ(mgr.evaluate(health, fc, now + 1, now + 1).recommended_action, FaultAction::NONE);
+    EXPECT_TRUE(mgr.critical_workers_ready(now + 1));
 }
 
 // ═══════════════════════════════════════════════════════════

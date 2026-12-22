@@ -745,9 +745,10 @@ System-wide health report (P7 to all).
 | `critical_failure` | `bool` | True when a flight-critical process dies, its critical worker stalls, or its thread health stream goes stale |
 | `thread_faults[]` | `ProcessThreadFault[8]` | Health state and first affected worker, indexed alongside `processes[]`. A stale stream has no worker name. |
 
-Wire v5 appends `thread_faults[]`. v5 readers and replay accept the
-legacy v4 payload and default the added fields to healthy. Upgrade P7
-and its consumers together so they agree on the payload size.
+Wire v5 appends `thread_faults[]`. Readers and replay accept legacy v4
+payloads and mark their worker health `UNKNOWN`. P4 requires observed
+worker health to release preflight. The `STARTING` state identifies
+a process within its initial report grace and uses the existing v5 layout.
 
 **Topic:** `/system_health` to Zenoh key `drone/monitor/health`
 

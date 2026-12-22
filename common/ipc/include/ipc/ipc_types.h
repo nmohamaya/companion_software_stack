@@ -644,7 +644,8 @@ struct PayloadStatus {
 // ═══════════════════════════════════════════════════════════
 // Process Health Entry — per-process liveness state
 // ═══════════════════════════════════════════════════════════
-static constexpr uint8_t kMaxTrackedProcesses = 8;  // 7 processes + 1 FC link
+static constexpr uint8_t                    kMaxTrackedProcesses = 8;  // 7 processes + 1 FC link
+inline constexpr std::array<const char*, 2> kFlightCriticalProcesses = {"comms", "slam_vio_nav"};
 
 struct ProcessHealthEntry {
     char     name[32]     = {};     // Process name (e.g. "video_capture")
@@ -652,7 +653,7 @@ struct ProcessHealthEntry {
     uint64_t last_seen_ns = 0;      // Timestamp of last liveliness event
 };
 
-enum class ThreadHealthState : uint8_t { HEALTHY, DEGRADED, CRITICAL, STALE };
+enum class ThreadHealthState : uint8_t { HEALTHY, DEGRADED, CRITICAL, STALE, STARTING, UNKNOWN };
 
 struct ProcessThreadFault {
     char              thread[32] = {};

@@ -1975,6 +1975,15 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-22 — Startup worker health latched an airborne action (Issue #863)
+
+Slow FC discovery outlasted the comms worker-health grace. P7 recovered
+when the first report arrived, but P4 kept the preflight LOITER action.
+P4 now waits for current telemetry, comms and SLAM worker health, and
+clearance of active flight-level faults before arming or taking off.
+Only the flight phase latches an airborne action. The regression covers
+startup recovery and escalation after a worker stops reporting in flight.
+
 ### 2026-12-22 — Scenario 02 matched a readiness message as takeoff (Issue #844)
 
 The case-insensitive `TAKEOFF` check matched PX4's “Ready for takeoff!”

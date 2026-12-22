@@ -1154,8 +1154,10 @@ int main(int argc, char* argv[]) {
             const auto mission_state    = fsm.state();
             const bool monitor_required = mission_state != drone::ipc::MissionState::IDLE &&
                                           mission_state != drone::ipc::MissionState::PREFLIGHT;
+            const bool pre_takeoff = mission_state == MissionState::PREFLIGHT ||
+                                     (mission_state == MissionState::IDLE && !fc_state.armed);
             return fault_mgr.evaluate(sys_health, fc_state, pose.timestamp_ns, now_ns, pose.quality,
-                                      monitor_required);
+                                      monitor_required, pre_takeoff);
         }();
 
         // ── 6. GCS commands ─────────────────────────────────
@@ -1168,9 +1170,17 @@ int main(int argc, char* argv[]) {
         fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────
+        const auto preflight =
+            fsm.state() == MissionState::PREFLIGHT
+                ? drone::planner::PreflightReadiness{fault.recommended_action <
+                                                             FaultAction::LOITER &&
+                                                         fault_mgr.critical_workers_ready(now_ns),
+                                                     state_tick.has_fresh_fc_state(fc_state,
+                                                                                   now_ns)}
+                : drone::planner::PreflightReadiness{};
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,
                         obstacle_layer, *traj_pub, *payload_pub, send_fc,
-                        gcs_handler.active_correlation_id(), diag);
+                        gcs_handler.active_correlation_id(), diag, preflight);
 
         // ── 8a. Issue #698 Fix #1 — advance per-cell FOV-residency ─
         // counters so cells outside the radar FOV with no return get a

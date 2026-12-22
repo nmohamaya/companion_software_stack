@@ -148,7 +148,7 @@ TEST(ReplayDispatch, DispatchesLegacySystemHealthWithNoWorkerFaults) {
     ASSERT_TRUE(RawSerializer<SystemHealth>{}.deserialize(entry.payload.data(),
                                                           entry.payload.size(), decoded));
     EXPECT_EQ(decoded.timestamp_ns, 100u);
-    EXPECT_EQ(decoded.thread_faults[0].state, ThreadHealthState::HEALTHY);
+    EXPECT_EQ(decoded.thread_faults[0].state, ThreadHealthState::UNKNOWN);
 }
 
 // The executable opens a Zenoh session. Keep this under the same TSAN policy

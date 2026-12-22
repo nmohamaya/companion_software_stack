@@ -19,11 +19,15 @@ TEST(ThreadHealthMonitor, ReportsTheCriticalWorkerBeforeAnOptionalWorker) {
     drone::util::safe_name_copy(report.process_name, "comms");
     drone::util::safe_name_copy(report.threads[0].name, "gcs_tx");
     drone::util::safe_name_copy(report.threads[1].name, "fc_tx");
+    drone::util::safe_name_copy(report.threads[2].name, "fc_rx");
     report.timestamp_ns        = 20;
-    report.num_threads         = 2;
+    report.num_threads         = 3;
     report.threads[0].healthy  = false;
     report.threads[1].healthy  = false;
     report.threads[1].critical = true;
+    report.threads[1].last_ns  = 19;
+    report.threads[2].critical = true;
+    report.threads[2].last_ns  = 19;
 
     auto fault = describe_thread_health(report, "comms", 10, 30);
     EXPECT_EQ(fault.state, ThreadHealthState::CRITICAL);
@@ -35,18 +39,71 @@ TEST(ThreadHealthMonitor, ReportsTheCriticalWorkerBeforeAnOptionalWorker) {
     EXPECT_STREQ(fault.thread, "gcs_tx");
 }
 
-TEST(ThreadHealthMonitor, MissingAndOldGenerationReportsBecomeStaleAfterGrace) {
+TEST(ThreadHealthMonitor, CommsNeedsBothTouchedCriticalWorkers) {
+    using drone::ipc::ThreadHealthState;
+    drone::ipc::ThreadHealth report{};
+    drone::util::safe_name_copy(report.process_name, "comms");
+    drone::util::safe_name_copy(report.threads[0].name, "gcs_tx");
+    report.timestamp_ns = 21;
+    report.num_threads  = 1;
+    EXPECT_EQ(describe_thread_health(report, "comms", 10, 21).state, ThreadHealthState::STARTING);
+
+    drone::util::safe_name_copy(report.threads[1].name, "fc_tx");
+    drone::util::safe_name_copy(report.threads[2].name, "fc_rx");
+    report.threads[1].critical = true;
+    report.threads[1].last_ns  = 20;
+    report.threads[2].critical = true;
+    report.num_threads         = 2;
+    EXPECT_EQ(describe_thread_health(report, "comms", 10, 21).state, ThreadHealthState::STARTING);
+    report.num_threads  = 3;
+    report.timestamp_ns = 11 + kThreadHealthTimeoutNs;
+    EXPECT_EQ(describe_thread_health(report, "comms", 10, report.timestamp_ns).state,
+              ThreadHealthState::STALE);  // fc_rx is registered but untouched.
+    report.threads[2].last_ns = report.timestamp_ns;
+    EXPECT_EQ(describe_thread_health(report, "comms", 10, report.timestamp_ns).state,
+              ThreadHealthState::HEALTHY);
+}
+
+TEST(ThreadHealthMonitor, SlamRequiredWorkersFollowTheConfiguredPoseBackend) {
+    using drone::ipc::ThreadHealthState;
+    drone::ipc::ThreadHealth report{};
+    drone::util::safe_name_copy(report.process_name, "slam_vio_nav");
+    drone::util::safe_name_copy(report.threads[0].name, "pose_publisher");
+    report.timestamp_ns        = 21;
+    report.num_threads         = 1;
+    report.threads[0].critical = true;
+    report.threads[0].last_ns  = 20;
+    EXPECT_EQ(describe_thread_health(report, "slam_vio_nav", 10, 21, true).state,
+              ThreadHealthState::HEALTHY);
+    EXPECT_EQ(describe_thread_health(report, "slam_vio_nav", 10, 21, false).state,
+              ThreadHealthState::STARTING);
+
+    drone::util::safe_name_copy(report.threads[1].name, "imu_reader");
+    drone::util::safe_name_copy(report.threads[2].name, "vio_pipeline");
+    report.num_threads         = 3;
+    report.threads[1].critical = true;
+    report.threads[1].last_ns  = 20;
+    report.threads[2].critical = true;
+    report.threads[2].last_ns  = 20;
+    EXPECT_EQ(describe_thread_health(report, "slam_vio_nav", 10, 21).state,
+              ThreadHealthState::HEALTHY);
+}
+
+TEST(ThreadHealthMonitor, StartupHasGraceAndMissingReportsAfterReadinessBecomeStale) {
     using drone::ipc::ThreadHealthState;
     drone::ipc::ThreadHealth report{};
     constexpr uint64_t       started = 25;
     constexpr uint64_t       late    = started + kThreadHealthTimeoutNs + 1;
     EXPECT_EQ(describe_thread_health(report, "perception", started, 30).state,
-              ThreadHealthState::HEALTHY);
+              ThreadHealthState::STARTING);
     EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
               ThreadHealthState::STALE);
 
     drone::util::safe_name_copy(report.process_name, "perception");
+    report.num_threads  = 1;
     report.timestamp_ns = started - 1;
+    EXPECT_EQ(describe_thread_health(report, "perception", started, 30).state,
+              ThreadHealthState::STARTING);
     EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
               ThreadHealthState::STALE);
     report.timestamp_ns = late;
