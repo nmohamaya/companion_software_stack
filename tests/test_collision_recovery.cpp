@@ -169,7 +169,7 @@ protected:
         drone::util::FrameDiagnostics diag(0);
 
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag, true);
+                        traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     }
 };
 
@@ -206,7 +206,7 @@ TEST_F(CollisionRecoveryTickTest, RecoveryDisabledDisarmStillGoesIdle) {
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     disabled_tick.tick(fsm, pose, fc, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                       traj_pub, payload_pub, send_fc, 0, diag, true);
+                       traj_pub, payload_pub, send_fc, 0, diag, {true, true});
 
     EXPECT_EQ(fsm.state(), MissionState::IDLE);
 }
@@ -231,7 +231,7 @@ TEST_F(CollisionRecoveryTickTest, HoverPhasePublishesZeroVelocity) {
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     hover_tick.tick(fsm, pose, fc, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                    local_traj, local_pay, send_fc, 0, diag, true);
+                    local_traj, local_pay, send_fc, 0, diag, {true, true});
 
     // Should publish a trajectory with zero velocity (hover) and correct yaw
     ASSERT_GE(local_traj.messages().size(), 1u);

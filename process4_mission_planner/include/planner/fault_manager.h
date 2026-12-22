@@ -185,11 +185,7 @@ public:
         // ── 1. Critical process death (comms / SLAM) ────────
         if (health.critical_failure) {
             result.active_faults |= FAULT_CRITICAL_PROCESS;
-            // Preflight waits for worker readiness. Keep the fault visible without
-            // starting an airborne LOITER/RTL latch while the mission is on the ground.
-            if (!pre_takeoff) {
-                escalate(result, FaultAction::LOITER, "critical process unavailable");
-            }
+            escalate(result, FaultAction::LOITER, "critical process unavailable");
         }
 
         // ── 2. Pose staleness ───────────────────────────────
@@ -294,6 +290,10 @@ public:
             result.active_faults |= FAULT_PLANNER_STALL;
             escalate(result, FaultAction::LOITER, "planner thread stalled");
         }
+
+        // Preflight uses the current fault to hold ARM and takeoff. The
+        // escalation latch and timer start when the mission leaves preflight.
+        if (pre_takeoff) return result;
 
         // ── 9. Enforce escalation-only policy ───────────────
         // Once we've escalated to a higher action, never downgrade.

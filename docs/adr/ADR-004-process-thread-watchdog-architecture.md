@@ -485,9 +485,10 @@ or SLAM raises `critical_failure`. A critical worker stall or stale report
 from perception takes the planner's existing perception-dead path.
 
 P4 holds ARM and takeoff until it has fresh FC telemetry and P7 reports
-that comms and SLAM are alive with usable worker health. P4 surfaces
-critical-process faults during preflight without latching them as airborne
-LOITER or RTL actions. During flight the existing escalation applies.
+that comms and SLAM are alive with usable worker health. Active faults
+severe enough to require LOITER or a stronger response also hold preflight.
+P4 starts the airborne escalation latch after preflight, so a resolved
+startup fault cannot trigger a later maneuver.
 
 The v5 `SystemHealth` payload appends thread fault details to the v4
 payload. Current readers accept the legacy payload and default its thread

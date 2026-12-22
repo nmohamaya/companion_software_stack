@@ -128,7 +128,8 @@ TEST(FaultManagerTest, StartupWorkerLossClearsBeforeFlightButLatchesInFlight) {
     health.timestamp_ns           = now += 4 * S;
     const auto delayed_start      = evaluate_preflight();
     EXPECT_TRUE(delayed_start.active_faults & FAULT_CRITICAL_PROCESS);
-    EXPECT_EQ(delayed_start.recommended_action, FaultAction::NONE);
+    EXPECT_EQ(delayed_start.recommended_action, FaultAction::LOITER);
+    EXPECT_EQ(mgr.high_water_mark(), FaultAction::NONE);
     EXPECT_FALSE(mgr.critical_workers_ready(now));
 
     health.thread_faults[1].state = ThreadHealthState::HEALTHY;
@@ -137,6 +138,14 @@ TEST(FaultManagerTest, StartupWorkerLossClearsBeforeFlightButLatchesInFlight) {
     EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
     EXPECT_TRUE(mgr.critical_workers_ready(now));
     EXPECT_FALSE(mgr.critical_workers_ready(now + 4 * S));  // Stale P7 report.
+
+    health.thermal_zone = 3;
+    health.timestamp_ns = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::RTL);
+    EXPECT_EQ(mgr.high_water_mark(), FaultAction::NONE);
+    health.thermal_zone = 0;
+    health.timestamp_ns = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
 
     fc.armed                      = true;
     health.thread_faults[1].state = ThreadHealthState::STALE;

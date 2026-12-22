@@ -1170,12 +1170,17 @@ int main(int argc, char* argv[]) {
         fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────
-        const bool preflight_inputs_ready = fsm.state() == MissionState::PREFLIGHT &&
-                                            state_tick.has_fresh_fc_state(fc_state, now_ns) &&
-                                            fault_mgr.critical_workers_ready(now_ns);
+        const auto preflight =
+            fsm.state() == MissionState::PREFLIGHT
+                ? drone::planner::PreflightReadiness{fault.recommended_action <
+                                                             FaultAction::LOITER &&
+                                                         fault_mgr.critical_workers_ready(now_ns),
+                                                     state_tick.has_fresh_fc_state(fc_state,
+                                                                                   now_ns)}
+                : drone::planner::PreflightReadiness{};
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,
                         obstacle_layer, *traj_pub, *payload_pub, send_fc,
-                        gcs_handler.active_correlation_id(), diag, preflight_inputs_ready);
+                        gcs_handler.active_correlation_id(), diag, preflight);
 
         // ── 8a. Issue #698 Fix #1 — advance per-cell FOV-residency ─
         // counters so cells outside the radar FOV with no return get a

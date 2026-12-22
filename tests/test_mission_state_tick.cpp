@@ -106,12 +106,12 @@ protected:
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
     void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick,
-                 bool preflight_inputs_ready = true) {
+                 PreflightReadiness preflight = {true, true}) {
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
 
         tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                  traj_pub, payload_pub, send_fc, 0, diag, preflight_inputs_ready);
+                  traj_pub, payload_pub, send_fc, 0, diag, preflight);
     }
 
     void do_tick(const Pose& pose, const FCState& fc_state) { do_tick(pose, fc_state, state_tick); }
@@ -158,7 +158,7 @@ TEST_F(MissionStateTickTest, PreflightRequiresReadyInputsForArmAndTakeoff) {
     auto             advance = [&](int seconds, bool inputs_ready) {
         clock.mock().advance_s(seconds);
         fc.timestamp_ns = clock.mock().now_ns();
-        do_tick(pose, fc, tick, inputs_ready);
+        do_tick(pose, fc, tick, {inputs_ready, true});
     };
 
     advance(1, true);   // Start the stability window.
@@ -175,6 +175,31 @@ TEST_F(MissionStateTickTest, PreflightRequiresReadyInputsForArmAndTakeoff) {
     EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT);
     advance(1, true);
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+}
+
+TEST_F(MissionStateTickTest, BriefFCObservationGapDefersArmAndLongGapRestartsDebounce) {
+    drone::util::ScopedMockClock clock;
+    auto                         preflight_config = config;
+    preflight_config.preflight_armable_stable_s   = 3.0f;
+    MissionStateTick tick(preflight_config);
+    const auto       pose    = make_pose(0, 0, 0);
+    auto             fc      = make_fc(false, 0);
+    auto             advance = [&](int seconds, bool fresh) {
+        clock.mock().advance_s(seconds);
+        fc.timestamp_ns = fresh ? clock.mock().now_ns() : 0;
+        do_tick(pose, fc, tick, {true, tick.has_fresh_fc_state(fc, clock.mock().now_ns())});
+    };
+
+    advance(1, true);
+    advance(4, false);  // Sustained gap invalidates the first window.
+    advance(1, true);
+    advance(2, true);
+    EXPECT_TRUE(fc_calls.empty());
+    advance(1, false);  // The new window elapsed, but there is no fresh sample.
+    EXPECT_TRUE(fc_calls.empty());
+    advance(1, true);  // The brief gap did not discard the new window.
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
 }
 
 TEST_F(MissionStateTickTest, ArmedRecoverySkipsBothTakeoffAndPreflightTimeout) {
@@ -384,7 +409,7 @@ protected:
         drone::util::FrameDiagnostics diag(0);
 
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag, true);
+                        traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     }
 };
 
@@ -443,7 +468,9 @@ TEST_F(MissionStateTickDebounceTest, ArmableStableForWindowFiresArm) {
     EXPECT_TRUE(fc_calls.empty());
 
     // Advance clock past the 3.0s window.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ok);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
 
     // Tick 2: window elapsed → ARM fires.
     do_tick(pose, fc_ok);
@@ -502,7 +529,7 @@ TEST(MissionStateTickDebounceConfigTest, ZeroWindowDisablesDebounce) {
     auto                          fc   = make_fc(false, 0);  // armable=true
 
     state_tick.tick(fsm, pose, fc, objects, *planner, nullptr, *avoider, obstacle_layer, traj_pub,
-                    payload_pub, send_fc, 0, diag, true);
+                    payload_pub, send_fc, 0, diag, {true, true});
 
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
@@ -541,7 +568,9 @@ TEST_F(MissionStateTickDebounceTest, ArmableClockRewindRestartsWindow) {
 
     // Tick 3 (at t=5s + 3.1s = 8.1s) — the freshly-started window has now
     // elapsed past the 3.0s threshold → ARM fires.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ok);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
     do_tick(pose, fc_ok);
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
@@ -565,7 +594,9 @@ TEST_F(MissionStateTickDebounceTest, DebounceAndRetryComposeAtProductionDefaults
     // hasn't acknowledged yet (test doesn't flip `fc_state.armed=true`),
     // so the FSM stays in PREFLIGHT and the ARM-retry throttle now
     // protects against spamming.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ok);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
     do_tick(pose, fc_ok);
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
@@ -660,7 +691,9 @@ TEST_F(MissionStateTickDebounceTest, ArmedTransitionResetsStabilityWindowForReen
            "regression for future re-arm flows.";
 
     // Window must elapse from THIS tick, not from the original t=0.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ok);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
     do_tick(pose, fc_ok);
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
@@ -716,7 +749,7 @@ protected:
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag, true);
+                        traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     }
 };
 
@@ -795,7 +828,7 @@ TEST(MissionStateTickTakeoffSettleConfigTest, ZeroObservationsDisablesGate) {
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     state_tick.tick(fsm, make_pose(0, 0, 0), make_fc(true, 0), objects, *planner, nullptr, *avoider,
-                    obstacle_layer, traj_pub, payload_pub, send_fc, 0, diag, true);
+                    obstacle_layer, traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF)
         << "With takeoff_settle_observations = 0 the gate must be disabled — takeoff "
            "should fire on the first armed observation (legacy behaviour).";
@@ -1200,13 +1233,13 @@ TEST(MissionStateTickUnstuckTest, ExitsOnTimerExpiry) {
     // may overshoot; extra margin tolerates that without requiring a mock
     // clock.  We only care that the transition fires eventually.
     short_tick.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
+                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, {true, true});
     ASSERT_EQ(local_fsm.state(), MissionState::NAVIGATE_UNSTUCK);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     short_tick.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
+                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, {true, true});
     EXPECT_EQ(local_fsm.state(), MissionState::NAVIGATE);
 }
 
@@ -1252,7 +1285,7 @@ TEST(MissionStateTickUnstuckTest, NavigateTickDetectsStuckAndTransitions) {
     // transition automatically.
     for (int i = 0; i < 8; ++i) {
         tick_obj.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                      *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
+                      *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, {true, true});
         if (local_fsm.state() == MissionState::NAVIGATE_UNSTUCK) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
@@ -1404,7 +1437,7 @@ protected:
         drone::util::FrameDiagnostics  diag(0);
         auto                           fc = make_fc(true, 5.0f);
         state_tick.tick(fsm, pose, fc, objects, *planner, grid_planner, avoider, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag, true);
+                        traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     }
 };
 
@@ -1469,7 +1502,7 @@ TEST_F(Issue624YawRefreshTest, YawRefreshSkippedBelowVelocityThreshold) {
     drone::util::FrameDiagnostics  diag(0);
     auto                           fc = make_fc(true, 5.0f);
     state_tick.tick(fsm, pose, fc, objects, *planner, grid_planner, hover_avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag, true);
+                    traj_pub, payload_pub, send_fc, 0, diag, {true, true});
 
     ASSERT_FALSE(traj_pub.messages().empty());
     const auto& cmd = traj_pub.messages().back();
@@ -1544,7 +1577,7 @@ protected:
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag, true);
+                        traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     }
 };
 
@@ -1675,7 +1708,9 @@ TEST_F(MissionStateTickPreflightTimeoutTest, Layer1TimeoutWinsOverPendingArmInRa
     // wires the ARM check first, the test will need to flip — that's
     // a design decision, not a regression.  For now, assert the safety-
     // first ordering: timeout takes precedence.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ready);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
     do_tick(pose, fc_ready);
 
     EXPECT_EQ(fsm.state(), MissionState::IDLE)
@@ -1702,7 +1737,9 @@ TEST_F(MissionStateTickPreflightTimeoutTest, Layer1FastRecoveryArmFiresNoTimeout
 
     // 3.1s later: debounce window satisfied (total 3.2s, well under 5s
     // timeout).  ARM fires.
-    mock_clock_guard.mock().advance_ms(3100);
+    mock_clock_guard.mock().advance_ms(1500);
+    do_tick(pose, fc_ready);  // Fresh observation within the stability window.
+    mock_clock_guard.mock().advance_ms(1600);
     do_tick(pose, fc_ready);
 
     ASSERT_EQ(fc_calls.size(), 1u);
@@ -1747,10 +1784,10 @@ TEST(MissionStateTickPreflightTimeoutConfigTest, ZeroTimeoutDisablesEscalation) 
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     state_tick.tick(fsm, pose, fc_unready, objects, *planner, nullptr, *avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag, true);
+                    traj_pub, payload_pub, send_fc, 0, diag, {true, true});
     mock_clock.mock().advance_s(3600);
     state_tick.tick(fsm, pose, fc_unready, objects, *planner, nullptr, *avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag, true);
+                    traj_pub, payload_pub, send_fc, 0, diag, {true, true});
 
     EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT)
         << "With preflight_timeout_s=0 the escalation must be disabled — "
