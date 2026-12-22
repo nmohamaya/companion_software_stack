@@ -918,8 +918,8 @@ int main(int argc, char* argv[]) {
     // ── Main planning loop (10 Hz) ──────────────────────────
     // Execution order contract:
     //   1. Read inputs → 2. Pose staleness → 3. Obstacle cross-check →
-    //   4. Geofence → 5. Fault evaluate → 6. Fault execute →
-    //   7. GCS commands → 8. State tick → 9. Publish status
+    //   4. Geofence → 5. Fault evaluate → 6. GCS commands →
+    //   7. Fault execute → 8. State tick → 9. Publish status
     constexpr uint64_t kPoseStaleThresholdNs = 500'000'000ULL;
     uint64_t           pose_stale_count      = 0;
     uint64_t           loop_tick             = 0;
