@@ -30,6 +30,10 @@
 
 #include <unistd.h>
 
+#ifdef HAVE_SYSTEMD
+#include "monitor/systemd_failures.h"
+#endif
+
 static std::atomic<bool> g_running{true};
 
 int main(int argc, char* argv[]) {
@@ -363,6 +367,13 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
+
+#ifdef HAVE_SYSTEMD
+        if (!supervisor && drone::systemd::watchdog_enabled()) {
+            drone::monitor::apply_systemd_failures(health, "/run/drone-service-failures",
+                                                   "/etc/drone/disabled");
+        }
+#endif
 
         // Apply fault-injection overrides (if any).
         {

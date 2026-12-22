@@ -17,6 +17,9 @@ StartLimitIntervalSec=30s
 
 [Service]
 Type=notify
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/rm -f /run/drone-service-failures/%n
 NotifyAccess=main
 ExecStart=/opt/drone/bin/mission_planner --config /etc/drone/config.json --json-logs
 Restart=on-failure

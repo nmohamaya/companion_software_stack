@@ -15,6 +15,9 @@ StartLimitIntervalSec=30s
 
 [Service]
 Type=notify
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/rm -f /run/drone-service-failures/%n
 NotifyAccess=main
 ExecStart=/opt/drone/bin/comms --config /etc/drone/config.json --json-logs
 # Requeue stopped consumers after READY=1 while the stack is running.

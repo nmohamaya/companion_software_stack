@@ -603,6 +603,9 @@ bash deploy/install_dependencies.sh --all
 
 When a unit enters the failed state after exhausting its start limit, its
 failure handler writes `drone_service_failed unit=<name>` to the journal.
+It also records the unit under `/run/drone-service-failures/` so the system
+monitor can report a failed worker even when it never declared liveliness.
+A new start clears that unit's marker. The monitor honors consumer opt-outs.
 Ordinary failed attempts use the existing restart policy. The planner raises
 `FAULT_SYSTEM_MONITOR_LOST` and requests LOITER if reports stop while a
 mission is airborne. The timeout is three configured monitor periods.

@@ -5,7 +5,9 @@ Description=Report terminal failure of %i
 Type=oneshot
 # systemd can retain the original exit result after refusing a restart.
 # Check the unit state to distinguish a terminal failure from a pending retry.
-ExecStart=/bin/sh -ec 'if /usr/bin/systemctl is-failed --quiet "$$1"; then echo "drone_service_failed unit=$$1"; fi' drone-service-failure %i
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStart=/bin/sh -ec 'if /usr/bin/systemctl is-failed --quiet "$$1"; then /usr/bin/touch "/run/drone-service-failures/$$1"; echo "drone_service_failed unit=$$1"; fi' drone-service-failure %i
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

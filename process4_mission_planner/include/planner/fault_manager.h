@@ -172,10 +172,14 @@ public:
                                       uint32_t pose_quality          = 2,
                                       bool     require_system_health = false) {
         FaultState result;
-        const bool monitor_lost = system_health_expired(reported_health.timestamp_ns, now_ns,
-                                                        require_system_health);
+        update_system_health(reported_health, now_ns);
+        const bool monitor_lost = system_health_expired(now_ns, require_system_health);
         const drone::ipc::SystemHealth unavailable_health{};
-        const auto&                    health = monitor_lost ? unavailable_health : reported_health;
+        const auto&                    health = latest_system_health_ &&
+                                     now_ns - latest_system_health_->timestamp_ns <=
+                                         config_.system_health_timeout_ns
+                                                    ? *latest_system_health_
+                                                    : unavailable_health;
         if (monitor_lost) {
             result.active_faults |= FAULT_SYSTEM_MONITOR_LOST;
             escalate(result, FaultAction::LOITER, "system monitor health reports lost");
@@ -393,25 +397,41 @@ public:
 private:
     static constexpr int kVioDebounceCount = 3;
 
-    FaultConfig             config_;
-    FaultAction             high_water_mark_       = FaultAction::NONE;
-    const char*             high_water_reason_     = "nominal";
-    uint64_t                loiter_start_ns_       = 0;
-    bool                    geofence_violated_     = false;
-    int                     vio_low_quality_count_ = 0;
-    bool                    preflight_timeout_     = false;  // Issue #718
-    bool                    planner_stall_         = false;  // Issues #718 / #765
-    std::optional<uint64_t> system_health_reference_ns_;
+    FaultConfig                             config_;
+    FaultAction                             high_water_mark_       = FaultAction::NONE;
+    const char*                             high_water_reason_     = "nominal";
+    uint64_t                                loiter_start_ns_       = 0;
+    bool                                    geofence_violated_     = false;
+    int                                     vio_low_quality_count_ = 0;
+    bool                                    preflight_timeout_     = false;  // Issue #718
+    bool                                    planner_stall_         = false;  // Issues #718 / #765
+    std::optional<uint64_t>                 system_health_reference_ns_;
+    std::optional<drone::ipc::SystemHealth> latest_system_health_;
 
-    bool system_health_expired(uint64_t timestamp_ns, uint64_t now_ns, bool required) {
+    void update_system_health(const drone::ipc::SystemHealth& report, uint64_t now_ns) {
+        if (latest_system_health_ && latest_system_health_->timestamp_ns > now_ns) {
+            latest_system_health_.reset();
+        }
+        const auto timestamp = report.timestamp_ns;
+        if (timestamp == 0 || timestamp > now_ns ||
+            now_ns - timestamp > config_.system_health_timeout_ns ||
+            (latest_system_health_ && timestamp <= latest_system_health_->timestamp_ns) ||
+            !report.validate()) {
+            return;
+        }
+        latest_system_health_ = report;
+    }
+
+    bool system_health_expired(uint64_t now_ns, bool required) {
         if (!required) {
             system_health_reference_ns_.reset();
             return false;
         }
-        const bool valid_timestamp = timestamp_ns != 0 && timestamp_ns <= now_ns;
+        const auto timestamp_ns = latest_system_health_ ? latest_system_health_->timestamp_ns
+                                                        : now_ns;
         if (!system_health_reference_ns_ || now_ns < *system_health_reference_ns_) {
-            system_health_reference_ns_ = valid_timestamp ? timestamp_ns : now_ns;
-        } else if (valid_timestamp) {
+            system_health_reference_ns_ = timestamp_ns;
+        } else if (latest_system_health_) {
             *system_health_reference_ns_ = std::max(*system_health_reference_ns_, timestamp_ns);
         }
         return now_ns - *system_health_reference_ns_ > config_.system_health_timeout_ns;

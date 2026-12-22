@@ -24,7 +24,9 @@ for worker in "${workers[@]}"; do units+=("${prefix}${worker}.service"); done
 cleanup() {
     systemctl stop "$target" "${units[@]}" 2>/dev/null || true
     if (( ${#installed[@]} )); then rm -f -- "${installed[@]}"; fi
-    rm -f -- "$fixture/worker.py" "$fixture/drone-perception.service" "$fixture/perception-crash"
+    rm -f -- "$fixture/worker.py" "$fixture/drone-perception.service" "$fixture/perception-crash" \
+        "$fixture/failed/${prefix}perception.service"
+    rmdir -- "$fixture/failed"
     rmdir -- "$fixture"
     systemctl daemon-reload
 }
@@ -52,7 +54,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
 PY
 
 installed+=("/run/systemd/system/$failure_template")
-cp -- "$unit_source/drone-service-failure@.service" "/run/systemd/system/$failure_template"
+mkdir "$fixture/failed"
+sed -e "s|/run/drone-service-failures|$fixture/failed|g" \
+    -e '/^RuntimeDirectory/d' -e '/^ProtectSystem=/d' \
+    "$unit_source/drone-service-failure@.service" > "/run/systemd/system/$failure_template"
 
 for unit in "${units[@]}" "$target"; do
     original="drone-${unit#"$prefix"}"
@@ -63,6 +68,8 @@ for unit in "${units[@]}" "$target"; do
         -e "s|^OnFailure=drone-service-failure@|OnFailure=${prefix}service-failure@|" \
         -e "s|^ExecStart=.*|ExecStart=/usr/bin/python3 $fixture/worker.py|" \
         -e "s|^ConditionPathExists=!/etc/drone/disabled/|ConditionPathExists=!$fixture/|" \
+        -e "s|/run/drone-service-failures|$fixture/failed|g" \
+        -e '/^RuntimeDirectory/d' \
         -e '/^(SupplementaryGroups|ReadWritePaths|PrivateTmp|ProtectSystem|CPUQuota|MemoryMax)=/d' \
         "$unit_source/$original" > "$destination"
 done
@@ -216,16 +223,17 @@ else
     echo "PASS standalone comms start"
 fi
 
-# Force repeated activation failures and verify that the terminal event is
-# attributed to the failed worker while the planner remains running.
-systemctl start "$target"
+# Fail before readiness on every attempt. The terminal marker must exist
+# even though this generation never starts its normal health publishing.
+systemctl stop "$target" "${units[@]}"
 touch "$fixture/perception-crash"
-systemctl kill --kill-who=main --signal=SIGKILL "${prefix}perception.service"
+systemctl start "$target"
 deadline=$((SECONDS + 18))
 failure_unit="${prefix}service-failure@${prefix}perception.service.service"
 failed_worker="${prefix}perception.service"
 while (( SECONDS < deadline )); do
     if systemctl is-failed --quiet "$failed_worker" &&
+        [[ -f "$fixture/failed/$failed_worker" ]] &&
         journalctl -u "$failed_worker" -o cat --no-pager |
             grep -F 'Start request repeated too quickly' >/dev/null &&
         journalctl -u "$failure_unit" -o cat --no-pager |
@@ -241,5 +249,15 @@ if (( SECONDS >= deadline )) || ! systemctl is-active --quiet "${prefix}mission-
     ((failures += 1))
 else
     echo "PASS terminal perception restart failure was reported while the planner stayed active"
+fi
+
+rm -- "$fixture/perception-crash"
+systemctl reset-failed "$failed_worker"
+systemctl start "$failed_worker"
+if [[ -f "$fixture/failed/$failed_worker" ]]; then
+    echo "FAIL restarting perception left its terminal failure marker."
+    ((failures += 1))
+else
+    echo "PASS restarting perception cleared its terminal failure marker"
 fi
 exit "$((failures != 0))"
