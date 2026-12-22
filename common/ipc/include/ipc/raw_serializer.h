@@ -11,6 +11,7 @@
 // Part of Epic #284 (Platform Modularity), Issue #294.
 #pragma once
 
+#include "ipc/ipc_types.h"
 #include "ipc/iserializer.h"
 
 #include <algorithm>
@@ -21,6 +22,22 @@
 #include <vector>
 
 namespace drone::ipc {
+
+template<typename T>
+[[nodiscard]] bool deserialize_raw_payload(const uint8_t* data, size_t size, T& out) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (!data) return false;
+    if (size != sizeof(T)) {
+        if constexpr (std::is_same_v<T, SystemHealth>) {
+            if (size != kLegacySystemHealthSize) return false;
+            for (auto& fault : out.thread_faults) fault = ProcessThreadFault{};
+        } else {
+            return false;
+        }
+    }
+    std::copy(data, data + size, reinterpret_cast<uint8_t*>(&out));
+    return true;
+}
 
 /// Raw binary serializer for trivially-copyable IPC structs.
 ///
@@ -53,12 +70,7 @@ public:
     /// Deserialize from raw bytes.
     /// @return false if size != sizeof(T).
     [[nodiscard]] bool deserialize(const uint8_t* data, size_t size, T& out) const override {
-        if (!data || size != sizeof(T)) {
-            return false;
-        }
-        auto* dst = reinterpret_cast<uint8_t*>(&out);
-        std::copy(data, data + size, dst);
-        return true;
+        return deserialize_raw_payload(data, size, out);
     }
 
     /// Serialized size is always sizeof(T) for raw format.

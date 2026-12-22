@@ -18,6 +18,7 @@
 // This header is backend-agnostic — included unconditionally.
 #pragma once
 
+#include "ipc/raw_serializer.h"
 #include "util/iclock.h"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ namespace drone::ipc {
 static constexpr uint32_t kWireMagic = 0x4E4F5244;  // "DRON" LE
 
 /// Wire format version.  Increment on breaking layout changes.
-static constexpr uint8_t kWireVersion = 4;  // bumped: added depth_confidence to DetectedObject
+static constexpr uint8_t kWireVersion = 5;  // SystemHealth includes per-process thread faults
 
 /// Message type identifiers for wire format routing.
 /// Values are stable — never renumber existing entries.
@@ -200,13 +201,10 @@ template<typename T>
     if (!wire_validate(data, len)) return false;
 
     WireHeader hdr = wire_read_header(data);
-    if (hdr.payload_size != sizeof(T)) return false;
 
     // Use version-dependent header size for payload offset (v1 = 24, v2 = 32).
     const std::size_t hdr_size = (hdr.version >= 2) ? sizeof(WireHeader) : 24;
-    auto*             out_dst  = reinterpret_cast<uint8_t*>(&out);
-    std::copy(data + hdr_size, data + hdr_size + sizeof(T), out_dst);
-    return true;
+    return deserialize_raw_payload(data + hdr_size, hdr.payload_size, out);
 }
 
 /// Map a Zenoh key expression to its wire message type.

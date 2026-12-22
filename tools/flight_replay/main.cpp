@@ -167,9 +167,9 @@ int main(int argc, char* argv[]) {
         }
 
         // ── Validate wire version ────────────────────────────
-        if (entry.header.wire_header.version != kWireVersion) {
-            DRONE_LOG_WARN("Skipping record {} — wire version {} != current {}", i,
-                           entry.header.wire_header.version, kWireVersion);
+        if (!drone::recorder::supports_replay_version(entry.header.wire_header.version)) {
+            DRONE_LOG_WARN("Skipping record {} — wire version {} is unsupported", i,
+                           entry.header.wire_header.version);
             continue;
         }
 

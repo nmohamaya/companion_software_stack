@@ -169,7 +169,7 @@ public:
         // ── 1. Critical process death (comms / SLAM) ────────
         if (health.critical_failure) {
             result.active_faults |= FAULT_CRITICAL_PROCESS;
-            escalate(result, FaultAction::LOITER, "critical process died");
+            escalate(result, FaultAction::LOITER, "critical process unavailable");
         }
 
         // ── 2. Pose staleness ───────────────────────────────
@@ -228,9 +228,10 @@ public:
         }
 
         // ── 6. Perception process death ─────────────────────
-        if (is_process_dead(health, "perception")) {
+        if (is_process_unavailable(health, "perception")) {
             result.active_faults |= FAULT_PERCEPTION_DEAD;
-            escalate(result, FaultAction::WARN, "perception died — no obstacle avoidance");
+            escalate(result, FaultAction::WARN,
+                     "perception unavailable — obstacle avoidance degraded");
         }
 
         // ── 7. FC link lost — LOITER then escalate to RTL ─
@@ -394,12 +395,16 @@ private:
         }
     }
 
-    /// Check if a specific process is reported dead in system health.
-    static bool is_process_dead(const drone::ipc::SystemHealth& health, const char* name) {
-        for (uint8_t i = 0; i < health.num_processes; ++i) {
+    /// Check both process presence and whether its critical workers can respond.
+    static bool is_process_unavailable(const drone::ipc::SystemHealth& health, const char* name) {
+        for (uint8_t i = 0; i < std::min(health.num_processes, drone::ipc::kMaxTrackedProcesses);
+             ++i) {
             if (std::strncmp(health.processes[i].name, name, sizeof(health.processes[i].name)) ==
                 0) {
-                return !health.processes[i].alive;
+                const auto state = health.thread_faults[i].state;
+                return !health.processes[i].alive ||
+                       state == drone::ipc::ThreadHealthState::CRITICAL ||
+                       state == drone::ipc::ThreadHealthState::STALE;
             }
         }
         return false;  // not tracked → assume alive

@@ -1,15 +1,62 @@
 // tests/test_system_monitor.cpp — Tests for sys_info.h functions and ISysInfo abstraction
 #include "monitor/iprocess_monitor.h"
 #include "monitor/sys_info.h"
+#include "monitor/thread_health.h"
 #include "util/isys_info.h"
 #include "util/linux_sys_info.h"
 #include "util/mock_sys_info.h"
+#include "util/safe_name_copy.h"
 #include "util/sys_info_factory.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 using namespace drone::monitor;
+
+TEST(ThreadHealthMonitor, ReportsTheCriticalWorkerBeforeAnOptionalWorker) {
+    using drone::ipc::ThreadHealthState;
+    drone::ipc::ThreadHealth report{};
+    drone::util::safe_name_copy(report.process_name, "comms");
+    drone::util::safe_name_copy(report.threads[0].name, "gcs_tx");
+    drone::util::safe_name_copy(report.threads[1].name, "fc_tx");
+    report.timestamp_ns        = 20;
+    report.num_threads         = 2;
+    report.threads[0].healthy  = false;
+    report.threads[1].healthy  = false;
+    report.threads[1].critical = true;
+
+    auto fault = describe_thread_health(report, "comms", 10, 30);
+    EXPECT_EQ(fault.state, ThreadHealthState::CRITICAL);
+    EXPECT_STREQ(fault.thread, "fc_tx");
+
+    report.threads[1].healthy = true;
+    fault                     = describe_thread_health(report, "comms", 10, 31);
+    EXPECT_EQ(fault.state, ThreadHealthState::DEGRADED);
+    EXPECT_STREQ(fault.thread, "gcs_tx");
+}
+
+TEST(ThreadHealthMonitor, MissingAndOldGenerationReportsBecomeStaleAfterGrace) {
+    using drone::ipc::ThreadHealthState;
+    drone::ipc::ThreadHealth report{};
+    constexpr uint64_t       started = 25;
+    constexpr uint64_t       late    = started + kThreadHealthTimeoutNs + 1;
+    EXPECT_EQ(describe_thread_health(report, "perception", started, 30).state,
+              ThreadHealthState::HEALTHY);
+    EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
+              ThreadHealthState::STALE);
+
+    drone::util::safe_name_copy(report.process_name, "perception");
+    report.timestamp_ns = started - 1;
+    EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
+              ThreadHealthState::STALE);
+    report.timestamp_ns = late;
+    EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
+              ThreadHealthState::HEALTHY);
+    EXPECT_EQ(
+        describe_thread_health(report, "perception", started, late + kThreadHealthTimeoutNs + 1)
+            .state,
+        ThreadHealthState::STALE);
+}
 
 // ═══════════════════════════════════════════════════════════
 // CpuTimes (backward-compatible free function tests)

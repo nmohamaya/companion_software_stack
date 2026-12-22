@@ -6,9 +6,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 using namespace drone::ipc;
 using namespace drone::recorder;
@@ -123,6 +130,84 @@ TEST(ReplayDispatch, DispatchesSystemHealth) {
 
     EXPECT_TRUE(result.dispatched);
     EXPECT_EQ(handler.health_count, 1);
+}
+
+TEST(ReplayDispatch, DispatchesLegacySystemHealthWithNoWorkerFaults) {
+    TestHandler  handler;
+    SystemHealth health{};
+    health.timestamp_ns                   = 100;
+    auto entry                            = make_entry(WireMessageType::SYSTEM_HEALTH, health);
+    entry.header.wire_header.version      = 4;
+    entry.header.wire_header.payload_size = kLegacySystemHealthSize;
+    entry.payload.resize(kLegacySystemHealthSize);
+    EXPECT_TRUE(dispatch_record(entry, handler).dispatched);
+    EXPECT_EQ(handler.health_count, 1);
+
+    SystemHealth decoded{};
+    decoded.thread_faults[0].state = ThreadHealthState::CRITICAL;
+    ASSERT_TRUE(RawSerializer<SystemHealth>{}.deserialize(entry.payload.data(),
+                                                          entry.payload.size(), decoded));
+    EXPECT_EQ(decoded.timestamp_ns, 100u);
+    EXPECT_EQ(decoded.thread_faults[0].state, ThreadHealthState::HEALTHY);
+}
+
+// The executable opens a Zenoh session. Keep this under the same TSAN policy
+// as the other tests that use the uninstrumented transport.
+TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4AndV5Records) {
+    char        temporary[] = "/tmp/drone-replay-XXXXXX";
+    const auto* directory   = ::mkdtemp(temporary);
+    ASSERT_NE(directory, nullptr);
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{directory};
+    const auto input  = (cleanup.path / "versions.flog").string();
+    const auto output = (cleanup.path / "replay.log").string();
+    const auto config = (cleanup.path / "local.json").string();
+    std::ofstream(config) << R"({"zenoh":{"network":{"enabled":true,"mode":"peer",
+        "listen_endpoints":["tcp/127.0.0.1:0"],"multicast_scouting":false,"gossip_scouting":false}}})";
+
+    auto legacy_health = make_entry(WireMessageType::SYSTEM_HEALTH, SystemHealth{});
+    legacy_health.header.wire_header.version      = kLegacyReplayWireVersion;
+    auto wrong_layout                             = legacy_health;
+    legacy_health.header.wire_header.payload_size = kLegacySystemHealthSize;
+    legacy_health.payload.resize(kLegacySystemHealthSize);
+    auto current_pose                      = make_entry(WireMessageType::SLAM_POSE, Pose{});
+    auto legacy_pose                       = current_pose;
+    legacy_pose.header.wire_header.version = kLegacyReplayWireVersion;
+    auto unsupported                       = current_pose;
+    unsupported.header.wire_header.version = 3;
+    ASSERT_TRUE(write_log_file(
+        input, std::vector{legacy_health, legacy_pose, current_pose, wrong_layout, unsupported}));
+
+    posix_spawn_file_actions_t actions;
+    ASSERT_EQ(posix_spawn_file_actions_init(&actions), 0);
+    const int open_result = posix_spawn_file_actions_addopen(
+        &actions, STDOUT_FILENO, output.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    char      binary[]      = FLIGHT_REPLAY_TEST_BINARY;
+    char      speed[]       = "--speed";
+    char      zero[]        = "0";
+    char      config_flag[] = "--config";
+    char*     args[]        = {binary,      const_cast<char*>(input.c_str()),  speed,  zero,
+                               config_flag, const_cast<char*>(config.c_str()), nullptr};
+    pid_t     pid{};
+    const int spawn_result = open_result == 0
+                                 ? posix_spawn(&pid, binary, &actions, nullptr, args, environ)
+                                 : open_result;
+    posix_spawn_file_actions_destroy(&actions);
+    ASSERT_EQ(spawn_result, 0);
+    int status{};
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+
+    std::ifstream     log(output);
+    const std::string text((std::istreambuf_iterator<char>(log)), {});
+    EXPECT_NE(text.find("Replay complete: 3/5 records published"), std::string::npos) << text;
+    EXPECT_NE(text.find("wire version 3 is unsupported"), std::string::npos) << text;
 }
 
 TEST(ReplayDispatch, DispatchesPayloadStatus) {

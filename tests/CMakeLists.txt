@@ -415,6 +415,9 @@ target_include_directories(test_flight_recorder PRIVATE
 )
 # ── Replay Dispatch tests (Issue #352) ───────────────────
 add_drone_test(test_replay_dispatch    test_replay_dispatch.cpp)
+add_dependencies(test_replay_dispatch flight_replay)
+target_compile_definitions(test_replay_dispatch PRIVATE
+    FLIGHT_REPLAY_TEST_BINARY="$<TARGET_FILE:flight_replay>")
 target_link_libraries(test_replay_dispatch PRIVATE drone_recorder)
 target_include_directories(test_replay_dispatch PRIVATE
     ${PROJECT_SOURCE_DIR}/common/recorder/include

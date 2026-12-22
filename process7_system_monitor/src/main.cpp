@@ -7,6 +7,7 @@
 #include "monitor/iprocess_monitor.h"
 #include "monitor/process_manager.h"
 #include "monitor/sys_info.h"
+#include "monitor/thread_health.h"
 #include "util/config_keys.h"
 #include "util/diagnostic.h"
 #include "util/process_context.h"
@@ -198,6 +199,24 @@ int main(int argc, char* argv[]) {
     // ── Optional: subscribe to FC state for battery info ────
     auto fc_sub = ctx.bus.subscribe_optional<drone::ipc::FCState>(drone::ipc::topics::FC_STATE);
 
+    using namespace drone::ipc::topics;
+    const std::pair<const char*, const char*> thread_health_topics[] = {
+        {"video_capture", THREAD_HEALTH_VIDEO_CAPTURE},
+        {"perception", THREAD_HEALTH_PERCEPTION},
+        {"slam_vio_nav", THREAD_HEALTH_SLAM_VIO_NAV},
+        {"mission_planner", THREAD_HEALTH_MISSION_PLANNER},
+        {"comms", THREAD_HEALTH_COMMS},
+        {"payload_manager", THREAD_HEALTH_PAYLOAD_MANAGER},
+        {"system_monitor", THREAD_HEALTH_SYSTEM_MONITOR},
+    };
+    std::unordered_map<std::string,
+                       std::unique_ptr<drone::ipc::ISubscriber<drone::ipc::ThreadHealth>>>
+        thread_health_subs;
+    for (const auto& [name, topic] : thread_health_topics) {
+        thread_health_subs.emplace(name,
+                                   ctx.bus.subscribe_optional<drone::ipc::ThreadHealth>(topic));
+    }
+
     // ── Process health monitoring via liveliness tokens ─────
     // Critical processes: if these die, flag critical_failure.
     static const std::vector<std::string> critical_processes = {"comms", "slam_vio_nav"};
@@ -348,15 +367,28 @@ int main(int argc, char* argv[]) {
         // Populate ProcessHealthEntry array
         health.num_processes    = 0;
         health.critical_failure = false;
+        bool degraded_threads   = false;
         for (auto& [name, state] : process_alive_map) {
+            using drone::ipc::ThreadHealthState;
+            drone::ipc::ProcessThreadFault thread_fault;
+            if (const auto sub = thread_health_subs.find(name);
+                state.alive && sub != thread_health_subs.end()) {
+                drone::ipc::ThreadHealth report{};
+                if (sub->second) sub->second->receive(report);
+                thread_fault = drone::monitor::describe_thread_health(
+                    report, name, state.last_seen_ns, drone::util::get_clock().now_ns());
+            }
+            degraded_threads |= thread_fault.state != ThreadHealthState::HEALTHY;
             if (health.num_processes < drone::ipc::kMaxTrackedProcesses) {
                 auto& entry = health.processes[health.num_processes];
                 drone::util::safe_name_copy(entry.name, name.c_str());
-                entry.alive        = state.alive;
-                entry.last_seen_ns = state.last_seen_ns;
+                entry.alive                                = state.alive;
+                entry.last_seen_ns                         = state.last_seen_ns;
+                health.thread_faults[health.num_processes] = thread_fault;
                 health.num_processes++;
             }
-            if (!state.alive) {
+            if (!state.alive || thread_fault.state == ThreadHealthState::CRITICAL ||
+                thread_fault.state == ThreadHealthState::STALE) {
                 auto it = std::find(critical_processes.begin(), critical_processes.end(), name);
                 if (it != critical_processes.end()) {
                     health.critical_failure = true;
@@ -385,6 +417,13 @@ int main(int argc, char* argv[]) {
             supervisor->tick();
             health.stack_status   = static_cast<uint8_t>(supervisor->compute_stack_status());
             health.total_restarts = supervisor->total_restarts();
+        }
+        using drone::util::StackStatus;
+        if (health.critical_failure) {
+            health.stack_status = static_cast<uint8_t>(StackStatus::CRITICAL);
+        } else if (degraded_threads) {
+            health.stack_status = std::max(health.stack_status,
+                                           static_cast<uint8_t>(StackStatus::DEGRADED));
         }
 
         health_pub->publish(health);

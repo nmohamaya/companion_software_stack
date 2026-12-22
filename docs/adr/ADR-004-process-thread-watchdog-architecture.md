@@ -475,6 +475,18 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 | Comms | Comms, mission planner, payload manager |
 | Perception, mission planner, payload manager or system monitor | The failed service |
 
+P7 combines process liveliness with the seven `ThreadHealth` streams.
+Reports older than three seconds, including absent reports after the same
+startup grace, mark the process's thread health stale. `SystemHealth`
+reports the first affected worker per process and retains a separate
+process liveness flag. A critical worker stall or stale report from comms
+or SLAM raises `critical_failure`. A critical worker stall or stale report
+from perception takes the planner's existing perception-dead path.
+
+The v5 `SystemHealth` payload appends thread fault details to the v4
+payload. Current readers accept the legacy payload and default its thread
+fields to healthy. Deploy the changed publisher and readers together.
+
 SLAM consumes stereo frames from video capture. Perception consumes both
 video and SLAM pose. Mission planning depends on SLAM and comms, and payload
 management depends on comms. The system monitor starts after the other six.

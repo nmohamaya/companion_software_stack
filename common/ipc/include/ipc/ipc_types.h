@@ -2,6 +2,7 @@
 // Shared data structures for inter-process communication.
 // All types MUST be trivially copyable (no std::string, std::vector, etc.)
 #pragma once
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>  // offsetof (wire-format ABI static_asserts)
@@ -649,6 +650,13 @@ struct ProcessHealthEntry {
     uint64_t last_seen_ns = 0;      // Timestamp of last liveliness event
 };
 
+enum class ThreadHealthState : uint8_t { HEALTHY, DEGRADED, CRITICAL, STALE };
+
+struct ProcessThreadFault {
+    char              thread[32] = {};
+    ThreadHealthState state      = ThreadHealthState::HEALTHY;
+};
+
 // ═══════════════════════════════════════════════════════════
 // System Health (Process 7 → all)
 // ═══════════════════════════════════════════════════════════
@@ -673,7 +681,10 @@ struct SystemHealth {
     // ── Process health (populated by LivelinessMonitor) ─────
     ProcessHealthEntry processes[kMaxTrackedProcesses] = {};
     uint8_t            num_processes                   = 0;      // Number of tracked processes
-    bool               critical_failure                = false;  // True if a critical process died
+    bool               critical_failure                = false;  // Critical process unavailable
+
+    // Same index as processes[]. Keep the v4 payload prefix intact.
+    alignas(8) std::array<ProcessThreadFault, kMaxTrackedProcesses> thread_faults{};
 
     [[nodiscard]] bool validate() const {
         return std::isfinite(cpu_usage_percent) && std::isfinite(memory_usage_percent) &&
@@ -681,6 +692,10 @@ struct SystemHealth {
                num_processes <= kMaxTrackedProcesses;
     }
 };
+
+inline constexpr size_t kLegacySystemHealthSize = 448;
+static_assert(offsetof(SystemHealth, thread_faults) == kLegacySystemHealthSize);
+static_assert(sizeof(SystemHealth) == 712);
 
 // ═══════════════════════════════════════════════════════════
 // Thread Health Entry — per-thread liveness state
