@@ -33,11 +33,17 @@ template<typename T>
             // Legacy records contain process liveness only. They are replayable
             // but supply no evidence that the critical workers are ready.
             for (auto& fault : out.thread_faults) fault = {{}, ThreadHealthState::UNKNOWN};
+        } else if constexpr (std::is_same_v<T, FCState>) {
+            if (size != kLegacyFCStateSize) return false;
+            out.altitude_timestamp_ns = 0;
         } else {
             return false;
         }
     }
     std::copy(data, data + size, reinterpret_cast<uint8_t*>(&out));
+    if constexpr (std::is_same_v<T, FCState>) {
+        std::fill_n(out.reserved, sizeof(out.reserved), uint8_t{0});
+    }
     return true;
 }
 

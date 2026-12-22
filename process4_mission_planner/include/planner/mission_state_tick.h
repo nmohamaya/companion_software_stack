@@ -145,6 +145,7 @@ struct StateTickConfig {
     // no operator alert is a silent-failure mode.
     int preflight_warn_s{30};
     int preflight_timeout_s{60};
+    int takeoff_timeout_s{60};
 };
 
 struct PreflightReadiness {
@@ -185,6 +186,24 @@ public:
                now_ns - fc_state.timestamp_ns <= kFCStateFreshnessNs && fc_state.validate();
     }
 
+    void observe_takeoff_result(const drone::ipc::TakeoffResult& result) {
+        using drone::ipc::TakeoffOutcome;
+        if (!takeoff_ || takeoff_->outcome != TakeoffOutcome::UNKNOWN || !result.validate() ||
+            result.command_timestamp_ns != takeoff_->command.timestamp_ns ||
+            result.command_sequence_id != takeoff_->command.sequence_id) {
+            return;
+        }
+        const auto now_ns = drone::util::get_clock().now_ns();
+        if (now_ns < result.command_timestamp_ns ||
+            now_ns - result.command_timestamp_ns >= kTakeoffResultTimeoutNs) {
+            return;
+        }
+        takeoff_->outcome = result.outcome;
+        if (result.outcome == TakeoffOutcome::ACCEPTED) {
+            DRONE_LOG_INFO("[Planner] FC link accepted TAKEOFF seq={}", result.command_sequence_id);
+        }
+    }
+
     /// Execute one tick of the state machine.
     void tick(MissionFSM& fsm, const drone::ipc::Pose& pose, const drone::ipc::FCState& fc_state,
               const drone::ipc::DetectedObjectList& objects, IPathPlanner& planner,
@@ -196,6 +215,20 @@ public:
               PreflightReadiness preflight) {
         // Record home position from the first real pose, regardless of state.
         try_record_home(pose);
+
+        if (fsm.state() != MissionState::RTL) observing_fc_return_ = false;
+        const bool confirming_takeoff = fsm.state() == MissionState::PREFLIGHT ||
+                                        fsm.state() == MissionState::TAKEOFF ||
+                                        (fsm.state() == MissionState::LOITER &&
+                                         (takeoff_ || flight_state_.takeoff_unconfirmed));
+        if (confirming_takeoff && fc_state.armed &&
+            fc_state.flight_mode == drone::ipc::kFCModeRtl &&
+            has_fresh_fc_state(fc_state, drone::util::get_clock().now_ns())) {
+            DRONE_LOG_WARN("[Planner] FC already returning — monitoring onboard RTL");
+            takeoff_.reset();
+            observing_fc_return_ = true;
+            fsm.on_rtl();
+        }
 
         // Pause promotion during RTL/LAND — the drone is descending to a
         // known-safe location and ground-feature detections would pollute the
@@ -236,6 +269,8 @@ public:
         // persist across missions.  Covers every path to IDLE — disarm,
         // landing, mission abort — without needing per-transition hooks.
         if (fsm.state() == MissionState::IDLE) {
+            flight_state_.takeoff_unconfirmed = false;
+            last_takeoff_hold_ns_             = 0;
             if (stuck_transition_count_ != 0 || flight_state_.stuck_fault_active) {
                 stuck_transition_count_          = 0;
                 flight_state_.stuck_fault_active = false;
@@ -255,12 +290,19 @@ public:
         if (fsm.state() != MissionState::LOITER) {
             flight_state_.loiter_hold.reset();
         }
+        if (fsm.state() != MissionState::TAKEOFF && takeoff_) {
+            if (fsm.state() == MissionState::LOITER) {
+                hold_unconfirmed_takeoff(fsm, send_fc, "takeoff interrupted by LOITER");
+            } else {
+                takeoff_.reset();
+            }
+        }
 
         // No `default:` — exhaustive switch enables -Wswitch to catch new
         // MissionState values the moment they're added (CLAUDE.md safety rule).
         switch (fsm.state()) {
             case MissionState::PREFLIGHT: tick_preflight(fsm, fc_state, send_fc, preflight); break;
-            case MissionState::TAKEOFF: tick_takeoff(fsm, fc_state); break;
+            case MissionState::TAKEOFF: tick_takeoff(fsm, fc_state, send_fc); break;
             case MissionState::SURVEY:
                 tick_survey(fsm, pose, objects, grid_planner, traj_pub);
                 break;
@@ -277,6 +319,10 @@ public:
             case MissionState::RTL: tick_rtl(fsm, pose, fc_state, send_fc); break;
             case MissionState::LAND: tick_land(fsm, fc_state); break;
             case MissionState::LOITER:
+                if (flight_state_.takeoff_unconfirmed) {
+                    request_takeoff_hold(send_fc);
+                    break;
+                }
                 // Keep a deliberate pause distinct from a stalled planning loop.
                 if (fc_state.armed) {
                     flight_state_.publish_loiter_hold(traj_pub, pose, correlation_id);
@@ -312,6 +358,14 @@ public:
 private:
     StateTickConfig   config_;
     SharedFlightState flight_state_;
+    struct TakeoffAttempt {
+        drone::ipc::FCCommand      command;
+        drone::ipc::TakeoffOutcome outcome{drone::ipc::TakeoffOutcome::UNKNOWN};
+    };
+    std::optional<TakeoffAttempt> takeoff_;
+    bool                          observing_fc_return_{false};
+    uint64_t                      last_takeoff_hold_ns_{0};
+    static constexpr uint64_t     kTakeoffResultTimeoutNs = 8'000'000'000ULL;
 
     // Tracking variables
     float    home_x_           = 0.0f;
@@ -812,34 +866,82 @@ private:
     void begin_takeoff(MissionFSM& fsm, const FCSendFn& send_fc) {
         // Publish while the same armed observation and readiness still apply.
         DRONE_LOG_INFO("[Planner] Sending TAKEOFF to {:.1f}m", config_.takeoff_alt_m);
-        send_fc(drone::ipc::FCCommandType::TAKEOFF, config_.takeoff_alt_m);
+        takeoff_ =
+            TakeoffAttempt{send_fc(drone::ipc::FCCommandType::TAKEOFF, config_.takeoff_alt_m)};
         fsm.on_takeoff();
         armed_settle_count_ = 0;
         layer4_eval_count_  = 0;
         reset_preflight_timer();
     }
 
-    // ── TAKEOFF: wait for altitude and a valid home ────────────
-    void tick_takeoff(MissionFSM& fsm, const drone::ipc::FCState& fc_state) {
-        if (fc_state.rel_alt >= config_.takeoff_alt_m * 0.9f) {
-            if (!home_recorded_) {
-                if (!home_warn_logged_) {
-                    DRONE_LOG_WARN("[Planner] Takeoff altitude reached but no valid pose "
-                                   "received yet — deferring NAVIGATE until home is recorded");
-                    home_warn_logged_ = true;
-                }
-                return;
+    void request_takeoff_hold(const FCSendFn& send_fc) {
+        // Renew the request while waiting for the operator so a P5 restart
+        // or a lost IPC sample cannot leave the FC in its previous mode.
+        if (fire_throttled(last_takeoff_hold_ns_, drone::util::get_clock().now_ns(),
+                           1'000'000'000ULL)) {
+            send_fc(drone::ipc::FCCommandType::HOLD, 0.0f);
+        }
+    }
+
+    void hold_unconfirmed_takeoff(MissionFSM& fsm, const FCSendFn& send_fc, const char* reason) {
+        DRONE_LOG_ERROR("[Planner] TAKEOFF unconfirmed: {} — requesting FC Hold", reason);
+        takeoff_.reset();
+        flight_state_.takeoff_unconfirmed = true;
+        fsm.on_loiter();
+        fsm.set_fault_triggered(true);
+        request_takeoff_hold(send_fc);
+    }
+
+    void tick_takeoff(MissionFSM& fsm, const drone::ipc::FCState& fc_state,
+                      const FCSendFn& send_fc) {
+        using drone::ipc::TakeoffOutcome;
+        if (!takeoff_) return;
+        const auto now_ns     = drone::util::get_clock().now_ns();
+        const auto sent_ns    = takeoff_->command.timestamp_ns;
+        const auto outcome    = takeoff_->outcome;
+        const auto timeout_ns = static_cast<uint64_t>(config_.takeoff_timeout_s) * 1'000'000'000ULL;
+        const char* failure   = nullptr;
+        if (now_ns < sent_ns) {
+            failure = "clock moved behind the TAKEOFF request";
+        } else if (outcome == TakeoffOutcome::SEND_FAILED) {
+            failure = "FC link did not confirm the command";
+        } else if (outcome == TakeoffOutcome::MOTION_BLOCKED) {
+            failure = "comms blocked motion";
+        } else if (now_ns - sent_ns >= timeout_ns) {
+            failure = "takeoff confirmation deadline expired";
+        } else if (outcome == TakeoffOutcome::UNKNOWN &&
+                   now_ns - sent_ns >= kTakeoffResultTimeoutNs) {
+            failure = "comms result timed out";
+        }
+        if (failure) {
+            hold_unconfirmed_takeoff(fsm, send_fc, failure);
+            return;
+        }
+        const auto altitude_ns = fc_state.altitude_timestamp_ns;
+        const bool at_altitude = outcome == TakeoffOutcome::ACCEPTED && fc_state.armed &&
+                                 has_fresh_fc_state(fc_state, now_ns) && altitude_ns > sent_ns &&
+                                 altitude_ns <= now_ns &&
+                                 now_ns - altitude_ns <= kFCStateFreshnessNs &&
+                                 std::isfinite(fc_state.rel_alt) &&
+                                 fc_state.rel_alt >= config_.takeoff_alt_m * 0.9f;
+        if (!at_altitude) return;
+        if (!home_recorded_) {
+            if (!home_warn_logged_) {
+                DRONE_LOG_WARN("[Planner] Takeoff altitude reached but no valid pose "
+                               "received yet — deferring NAVIGATE until home is recorded");
+                home_warn_logged_ = true;
             }
-            if (config_.survey_duration_s > 0.0f) {
-                DRONE_LOG_INFO("[Planner] Takeoff complete (alt={:.1f}m) — SURVEY for {:.0f}s",
-                               fc_state.rel_alt, config_.survey_duration_s);
-                fsm.on_survey();
-            } else {
-                DRONE_LOG_INFO("[Planner] Takeoff complete (alt={:.1f}m) — NAVIGATE",
-                               fc_state.rel_alt);
-                fsm.on_navigate();
-                DRONE_LOG_INFO("[FSM] EXECUTING — navigating {} waypoints", fsm.total_waypoints());
-            }
+            return;
+        }
+        takeoff_.reset();
+        if (config_.survey_duration_s > 0.0f) {
+            DRONE_LOG_INFO("[Planner] Takeoff complete (alt={:.1f}m) — SURVEY for {:.0f}s",
+                           fc_state.rel_alt, config_.survey_duration_s);
+            fsm.on_survey();
+        } else {
+            DRONE_LOG_INFO("[Planner] Takeoff complete (alt={:.1f}m) — NAVIGATE", fc_state.rel_alt);
+            fsm.on_navigate();
+            DRONE_LOG_INFO("[FSM] EXECUTING — navigating {} waypoints", fsm.total_waypoints());
         }
     }
 
@@ -1352,6 +1454,15 @@ private:
     // ── RTL: detect disarm, monitor position for LAND ─────────
     void tick_rtl(MissionFSM& fsm, const drone::ipc::Pose& pose,
                   const drone::ipc::FCState& fc_state, const FCSendFn& send_fc) {
+        if (observing_fc_return_) {
+            if (!fc_state.armed &&
+                has_fresh_fc_state(fc_state, drone::util::get_clock().now_ns())) {
+                DRONE_LOG_INFO("[Planner] FC return ended with disarm — mission IDLE");
+                fsm.on_landed();
+                fault_exec_reset_ = true;
+            }
+            return;
+        }
         if (flight_state_.nav_was_armed && !fc_state.armed) {
             DRONE_LOG_WARN("[Planner] Vehicle disarmed during RTL — mission IDLE");
             fsm.on_landed();

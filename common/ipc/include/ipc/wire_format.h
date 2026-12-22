@@ -35,7 +35,7 @@ namespace drone::ipc {
 static constexpr uint32_t kWireMagic = 0x4E4F5244;  // "DRON" LE
 
 /// Wire format version.  Increment on breaking layout changes.
-static constexpr uint8_t kWireVersion = 5;  // SystemHealth includes per-process thread faults
+static constexpr uint8_t kWireVersion = 6;  // FCState includes an altitude observation timestamp
 
 /// Message type identifiers for wire format routing.
 /// Values are stable — never renumber existing entries.
@@ -62,6 +62,7 @@ enum class WireMessageType : uint16_t {
     FC_STATE               = 40,  // FCState
     GCS_COMMAND            = 41,  // GCSCommand
     TRAJECTORY_HOLD_STATUS = 42,  // TrajectoryHoldStatus
+    TAKEOFF_RESULT         = 43,  // TakeoffResult
 
     // ── Payload Manager (Process 6) ──────────────────
     PAYLOAD_STATUS = 50,  // PayloadStatus
@@ -223,6 +224,7 @@ template<typename T>
     if (key == "drone/comms/fc_command") return WireMessageType::FC_COMMAND;
     if (key == "drone/comms/fc_state") return WireMessageType::FC_STATE;
     if (key == "drone/comms/trajectory_hold_status") return WireMessageType::TRAJECTORY_HOLD_STATUS;
+    if (key == "drone/comms/takeoff_result") return WireMessageType::TAKEOFF_RESULT;
     if (key == "drone/comms/gcs_command") return WireMessageType::GCS_COMMAND;
     if (key == "drone/payload/status") return WireMessageType::PAYLOAD_STATUS;
     if (key == "drone/monitor/health") return WireMessageType::SYSTEM_HEALTH;
