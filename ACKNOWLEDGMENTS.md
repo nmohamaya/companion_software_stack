@@ -30,15 +30,7 @@ All implementations are original — no source code was copied from reference im
 
 ### License Compatibility Notes
 
-**This project is licensed under AGPL 3.0.** All dependencies are compatible.
-
-**Zenoh EPL 2.0**
-
-Eclipse Zenoh is the **primary IPC backend** for the stack. EPL 2.0 (Eclipse Public License 2.0) is a permissive open-source license with weak copyleft:
-
-- Compatible with AGPL 3.0
-- This stack links Zenoh without modifying it, so copyleft does not activate
-- If you modify Zenoh itself, those modifications must be disclosed under EPL 2.0
+The [academic license](LICENSE) and any separate commercial agreement cover only material the author is entitled to license. Dependencies retain their own terms. Check the exact release, linkage, modifications and distribution method before combining or shipping them. Retain required notices and source offers. See [NOTICE](NOTICE) for additional attributions.
 
 ## ML Models
 
@@ -48,8 +40,8 @@ Eclipse Zenoh is the **primary IPC backend** for the stack. EPL 2.0 (Eclipse Pub
 
 ### YOLOv8 AGPL 3.0
 
-The YOLOv8n model weights are licensed under **AGPL 3.0** by Ultralytics. This is fully compatible with the project's AGPL 3.0 license.
+The optional YOLOv8n model is separately licensed by Ultralytics. The academic license does not grant rights to the weights or override any applicable **AGPL 3.0** obligations.
 
 The model file is `.gitignore`'d and downloaded on demand — it is **not distributed** with this source code. During development with simulated backends (`HAS_OPENCV=OFF`), YOLOv8 is completely optional.
 
-**For commercial license holders:** If you are using this project under a commercial license (see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)), note that YOLOv8 is separately licensed by Ultralytics. You will need a [commercial Ultralytics license](https://ultralytics.com/license) as well, or use `ColorContourDetector` (project-original, no external license constraints).
+**For commercial license holders:** Check the [Ultralytics terms](https://www.ultralytics.com/license) separately. Do not assume that a license for this stack permits distribution of a combined product containing third-party models.

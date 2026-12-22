@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Pipeline-Proprietary
-# Copyright (c) 2025-2026 Naveen Mohanan. All Rights Reserved. See PIPELINE_LICENSE.md.
+# SPDX-License-Identifier: LicenseRef-Companion-Academic-1.0
+# Copyright (c) 2025-2026 Naveen Mohanan. All Rights Reserved. See LICENSE.
 
 """
 tests/lib_check_proximity.py — Scenario flight-quality gate: proximity collision.

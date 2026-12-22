@@ -13,7 +13,7 @@ This license applies to the following files and directories in this repository:
 - `scripts/orchestrator/` — Pipeline orchestrator (Python)
 - `tasks/` — Work tracking files
 
-All other files in this repository are licensed under the [GNU Affero General Public License v3.0](LICENSE).
+For material outside this list, see the [drone stack license](LICENSE) and applicable third-party notices. The academic grant does not cover this pipeline. Rights previously granted for earlier versions are unaffected.
 
 ## Terms
 

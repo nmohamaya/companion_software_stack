@@ -6,6 +6,8 @@ Multi-process C++17 software stack for an autonomous drone companion computer. 7
 
 ---
 
+**Before you build:** This version is source-available for [noncommercial academic research and teaching](LICENSE). For product integration, company use, sponsored research or redistribution, see [separate permissions](COMMERCIAL_LICENSE.md). The [agent pipeline](PIPELINE_LICENSE.md) is not included in the academic grant.
+
 ## Quick Start (5 minutes)
 
 **New to this project?** Start here. For detailed setup, see [docs/tutorials/GETTING_STARTED.md](docs/tutorials/GETTING_STARTED.md).
@@ -661,27 +663,10 @@ All dependencies are standard Ubuntu packages — no custom builds required for 
 
 ### License
 
-This repository contains two separately licensed components:
-
-- **Drone software stack** (C++, configs, tests, docs) — [AGPL 3.0](LICENSE)
-- **Agent pipeline** (`.claude/`, `scripts/orchestrator/`, `tasks/`) — [Proprietary](PIPELINE_LICENSE.md)
-
-**Drone stack (AGPL 3.0):**
-- You can freely use, modify, and distribute the drone software
-- If you deploy a modified version (including over a network), you must open-source your modifications under AGPL 3.0
-- A **commercial license** is available for organizations that need proprietary use — see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)
-
-**Agent pipeline (Proprietary):**
-- The 17-agent development pipeline is viewable for reference and educational purposes
-- Use, modification, or redistribution requires a commercial Integration license
-- See [PIPELINE_LICENSE.md](PIPELINE_LICENSE.md) for terms
-
-**Dependency licenses:**
-- **Zenoh** — EPL 2.0 (permissive for linking; copyleft only if you modify Zenoh itself)
-- **YOLOv8n** (optional) — AGPL 3.0 by Ultralytics (compatible with our AGPL 3.0; for commercial YOLOv8 use, contact Ultralytics)
-- All other dependencies (spdlog, Eigen3, nlohmann-json, GTest) are MIT/BSD/MPL — fully compatible
-
-For full dependency license details, see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+- **Drone stack:** The [Academic Research and Teaching License](LICENSE) permits eligible students, educators and researchers to build, modify and run the stack in private academic projects. Cite the version you used. Publish results and independent code, not copies of the stack or its binaries.
+- **Other uses:** [Contact the author](COMMERCIAL_LICENSE.md) before integrating this version into a product or unrelated project, using it in a company, or redistributing it.
+- **Agent pipeline:** The [proprietary terms](PIPELINE_LICENSE.md) permit educational reading and citation, not running or adapting the pipeline without a separate agreement.
+- **Earlier versions and dependencies:** Existing grants are unaffected. Check the terms supplied with the revision you use. Libraries and optional models have [their own terms](ACKNOWLEDGMENTS.md).
 
 ## Development Workflow
 
