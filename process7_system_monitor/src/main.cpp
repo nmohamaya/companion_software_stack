@@ -303,7 +303,7 @@ int main(int argc, char* argv[]) {
     // ── Main loop (1 Hz) ────────────────────────────────────
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(health_hb.handle());
-        drone::systemd::notify_watchdog();
+        drone::systemd::notify_watchdog(watchdog);
         tick++;
 
         // Incorporate battery from FC if available

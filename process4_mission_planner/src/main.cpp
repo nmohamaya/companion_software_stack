@@ -924,7 +924,7 @@ int main(int argc, char* argv[]) {
 
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(planning_hb.handle());
-        drone::systemd::notify_watchdog();
+        drone::systemd::notify_watchdog(watchdog);
         drone::util::FrameDiagnostics             diag(loop_tick);
         drone::util::ScopedDiagTimer              loop_timer(diag, "PlannerLoop");
         std::optional<drone::util::ScopedLatency> bench_loop;

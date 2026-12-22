@@ -320,7 +320,7 @@ int main(int argc, char* argv[]) {
 
     // ── Main loop: health publishing (replaces bare join) ─
     while (g_running.load(std::memory_order_acquire)) {
-        drone::systemd::notify_watchdog();
+        drone::systemd::notify_watchdog(watchdog);
         std::this_thread::sleep_for(std::chrono::seconds(1));
         health_publisher.publish_snapshot();
         const uint64_t hold_since = hold_since_ns.load(std::memory_order_acquire);

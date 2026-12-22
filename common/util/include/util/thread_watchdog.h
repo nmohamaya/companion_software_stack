@@ -12,10 +12,13 @@
 #include "util/ilogger.h"
 #include "util/thread_heartbeat.h"
 
+#include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -79,6 +82,12 @@ public:
         return stuck_names_;
     }
 
+    /// Name of the first critical worker found stalled in the latest scan.
+    [[nodiscard]] std::optional<std::string> critical_stuck_thread() const {
+        std::lock_guard<std::mutex> lock(stuck_mutex_);
+        return critical_stuck_thread_;
+    }
+
 private:
     void scan_loop() {
         while (running_.load(std::memory_order_relaxed)) {
@@ -109,7 +118,26 @@ private:
 
         auto snap = ThreadHeartbeatRegistry::instance().snapshot();
 
-        std::vector<std::string> new_stuck;
+        std::vector<std::string>   new_stuck;
+        std::optional<std::string> critical_stuck;
+        std::bitset<kMaxThreads>   stuck;
+        for (size_t i = 0; i < snap.count; ++i) {
+            const auto& beat = snap[i];
+            const auto  last = beat.last_touch_ns.load(std::memory_order_relaxed);
+            if (last == 0 || last > now_ns || now_ns - last <= threshold_ns) continue;
+
+            stuck.set(i);
+            new_stuck.emplace_back(beat.name);
+            if (beat.is_critical && !critical_stuck) critical_stuck = beat.name;
+        }
+
+        // Publish the gate before diagnostics. A slow callback must not keep
+        // systemd pings enabled while a critical thread is already stuck.
+        {
+            std::lock_guard<std::mutex> lock(stuck_mutex_);
+            stuck_names_.swap(new_stuck);
+            critical_stuck_thread_ = std::move(critical_stuck);
+        }
 
         // Copy callback under lock, then invoke outside to avoid deadlock
         StuckCallback cb_copy;
@@ -119,49 +147,16 @@ private:
         }
 
         for (size_t i = 0; i < snap.count; ++i) {
+            if (!stuck.test(i)) continue;
             const auto&    beat = snap[i];
             const uint64_t last = beat.last_touch_ns.load(std::memory_order_relaxed);
-
-            // Skip threads that haven't started yet (last_touch_ns == 0)
-            if (last == 0) continue;
-
-            // If the thread's timestamp is in the future (grace period),
-            // it's not stuck
-            if (last > now_ns) continue;
-
-            const uint64_t delta = now_ns - last;
-            if (delta > threshold_ns) {
-                new_stuck.emplace_back(beat.name);
-
-                // Log only on healthy→stuck transition to avoid log storms
-                bool was_previously_stuck = false;
-                {
-                    std::lock_guard<std::mutex> lock(stuck_mutex_);
-                    for (const auto& s : stuck_names_) {
-                        if (s == beat.name) {
-                            was_previously_stuck = true;
-                            break;
-                        }
-                    }
-                }
-                if (!was_previously_stuck) {
-                    DRONE_LOG_ERROR("[Watchdog] Thread '{}' stuck for {:.1f}s "
-                                    "(threshold: {:.1f}s, critical: {})",
-                                    beat.name, static_cast<double>(delta) / 1e9,
-                                    static_cast<double>(threshold_ns) / 1e9, beat.is_critical);
-                }
-
-                // Fire callback (outside cb_mutex_ to avoid deadlock)
-                if (cb_copy) {
-                    cb_copy(beat);
-                }
+            if (std::find(new_stuck.begin(), new_stuck.end(), beat.name) == new_stuck.end()) {
+                DRONE_LOG_ERROR("[Watchdog] Thread '{}' stuck for {:.1f}s "
+                                "(threshold: {:.1f}s, critical: {})",
+                                beat.name, static_cast<double>(now_ns - last) / 1e9,
+                                static_cast<double>(threshold_ns) / 1e9, beat.is_critical);
             }
-        }
-
-        // Update stuck list
-        {
-            std::lock_guard<std::mutex> lock(stuck_mutex_);
-            stuck_names_ = std::move(new_stuck);
+            if (cb_copy) cb_copy(beat);
         }
     }
 
@@ -172,8 +167,9 @@ private:
     mutable std::mutex cb_mutex_;
     StuckCallback      callback_;
 
-    mutable std::mutex       stuck_mutex_;
-    std::vector<std::string> stuck_names_;
+    mutable std::mutex         stuck_mutex_;
+    std::vector<std::string>   stuck_names_;
+    std::optional<std::string> critical_stuck_thread_;
 };
 
 }  // namespace drone::util

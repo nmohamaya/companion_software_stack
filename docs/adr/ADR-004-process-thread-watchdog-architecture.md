@@ -132,7 +132,7 @@ systemd integration.
 │  │ • On stuck thread detected:                   │               │
 │  │   1. Log with thread name + correlation ID    │               │
 │  │   2. Publish ThreadHealth (visible to P7)     │               │
-│  │   3. Critical thread → self-terminate         │               │
+│  │   3. Critical thread → withhold systemd ping  │               │
 │  │   4. Non-critical thread → flag degraded      │               │
 │  └───────────────────────────────────────────────┘               │
 └──────────────────────────────────────────────────────────────────┘
@@ -148,7 +148,7 @@ systemd integration.
 struct ThreadHeartbeat {
     char                     name[32] = {};
     std::atomic<uint64_t>    last_touch_ns{0};
-    bool                     is_critical = false;  // stuck → process self-terminates
+    bool                     is_critical = false;  // stuck → withhold systemd ping
 };
 
 /// Registry of thread heartbeats within a single process.
@@ -441,6 +441,13 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 
 **Current architecture — 7 independent units + 1 target:**
 
+- The process health loop sends `WATCHDOG=1` only if its latest thread scan
+  found no critical stall. A critical stall withholds the ping and reports the
+  worker name in the unit status. A non-critical stall keeps pings enabled.
+- The planner pings from its own planning loop. A transient stall still uses
+  the comms Hold and planner escalation described above. If the planning loop
+  never returns, systemd restarts it and the armed-start guard keeps the new
+  planner idle. Comms and the FC retain their independent failsafe paths.
 - Each process is a separate systemd service: `drone-video-capture.service`,
   `drone-perception.service`, etc.
 - Each process uses a two-second restart delay. P7 uses `Restart=always`.

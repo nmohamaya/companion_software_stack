@@ -11,7 +11,7 @@
 //   drone::systemd::notify_ready();
 //
 //   // In the health loop (every tick):
-//   drone::systemd::notify_watchdog();
+//   drone::systemd::notify_watchdog(thread_watchdog);
 //
 //   // Before shutdown:
 //   drone::systemd::notify_stopping();
@@ -27,10 +27,15 @@
 
 #ifdef HAVE_SYSTEMD
 #include "util/ilogger.h"
+#include "util/thread_watchdog.h"
 
 #include <string>
 
 #include <systemd/sd-daemon.h>
+#else
+namespace drone::util {
+class ThreadWatchdog;
+}
 #endif
 
 namespace drone::systemd {
@@ -70,6 +75,19 @@ inline void notify_status(const char* status) {
     sd_notify(0, msg.c_str());
 #else
     (void)status;
+#endif
+}
+
+/// Keep the process watchdog armed only while its critical workers are healthy.
+inline void notify_watchdog(const util::ThreadWatchdog& watchdog) {
+#ifdef HAVE_SYSTEMD
+    if (const auto stuck = watchdog.critical_stuck_thread()) {
+        notify_status(("Critical thread stuck: " + *stuck).c_str());
+        return;
+    }
+    sd_notify(0, "WATCHDOG=1\nSTATUS=Critical threads healthy");
+#else
+    (void)watchdog;
 #endif
 }
 

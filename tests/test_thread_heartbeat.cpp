@@ -365,6 +365,7 @@ TEST_F(ThreadHeartbeatTest, WatchdogCriticalFlagPropagated) {
     std::this_thread::sleep_for(500ms);
 
     EXPECT_TRUE(critical_was_set.load());
+    EXPECT_EQ(watchdog.critical_stuck_thread(), "safety_thread");
 }
 
 TEST_F(ThreadHeartbeatTest, WatchdogIgnoresUnstartedThread) {
@@ -419,6 +420,7 @@ TEST_F(ThreadHeartbeatTest, WatchdogMultipleThreadsMixed) {
     std::lock_guard<std::mutex> lk(fired_mtx);
     EXPECT_EQ(fired_names.size(), 1u);
     EXPECT_EQ(fired_names[0], "stuck");
+    EXPECT_FALSE(watchdog.critical_stuck_thread());
 }
 
 // ════════════════════════════════════════════════════════════════════
