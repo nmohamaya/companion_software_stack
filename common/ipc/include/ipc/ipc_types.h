@@ -2,6 +2,7 @@
 // Shared data structures for inter-process communication.
 // All types MUST be trivially copyable (no std::string, std::vector, etc.)
 #pragma once
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>  // offsetof (wire-format ABI static_asserts)
@@ -683,7 +684,7 @@ struct SystemHealth {
     bool               critical_failure                = false;  // Critical process unavailable
 
     // Same index as processes[]. Keep the v4 payload prefix intact.
-    alignas(8) ProcessThreadFault thread_faults[kMaxTrackedProcesses] = {};
+    alignas(8) std::array<ProcessThreadFault, kMaxTrackedProcesses> thread_faults{};
 
     [[nodiscard]] bool validate() const {
         return std::isfinite(cpu_usage_percent) && std::isfinite(memory_usage_percent) &&
