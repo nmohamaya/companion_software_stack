@@ -466,15 +466,16 @@ TEST(ZenohMigration, FCState_RoundTrip) {
     EXPECT_EQ(pub->topic_name(), "drone/comms/fc_state");
 
     FCState sent{};
-    sent.timestamp_ns       = 200;
-    sent.gps_lat            = 37.7749f;
-    sent.gps_lon            = -122.4194f;
-    sent.battery_voltage    = 11.8f;
-    sent.battery_remaining  = 72.0f;
-    sent.armed              = true;
-    sent.connected          = true;
-    sent.satellites_visible = 12;
-    sent.flight_mode        = 6;
+    sent.timestamp_ns          = 200;
+    sent.gps_lat               = 37.7749f;
+    sent.gps_lon               = -122.4194f;
+    sent.battery_voltage       = 11.8f;
+    sent.battery_remaining     = 72.0f;
+    sent.armed                 = true;
+    sent.connected             = true;
+    sent.satellites_visible    = 12;
+    sent.flight_mode           = 6;
+    sent.altitude_timestamp_ns = 175;
 
     FCState received{};
     ASSERT_TRUE(publish_until_received_iface(*pub, sent, *sub, received));
@@ -487,6 +488,7 @@ TEST(ZenohMigration, FCState_RoundTrip) {
     EXPECT_TRUE(received.connected);
     EXPECT_EQ(received.satellites_visible, 12);
     EXPECT_EQ(received.flight_mode, 6);
+    EXPECT_EQ(received.altitude_timestamp_ns, 175u);
 }
 
 // --- Channel 3: FCCommand (P4 → P5) ----------------------

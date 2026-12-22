@@ -80,10 +80,11 @@ public:
         state_.timestamp_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
         // Simulate battery drain
-        state_.battery_percent = std::max(0.0f, 100.0f - static_cast<float>(elapsed) * 0.05f);
-        state_.battery_voltage = 12.0f + state_.battery_percent * 0.048f;
-        state_.ground_speed    = std::sqrt(last_vx_ * last_vx_ + last_vy_ * last_vy_);
-        state_.altitude_rel    = 100.0f + last_vz_ * 0.1f;
+        state_.battery_percent       = std::max(0.0f, 100.0f - static_cast<float>(elapsed) * 0.05f);
+        state_.battery_voltage       = 12.0f + state_.battery_percent * 0.048f;
+        state_.ground_speed          = std::sqrt(last_vx_ * last_vx_ + last_vy_ * last_vy_);
+        state_.altitude_rel          = 100.0f + last_vz_ * 0.1f;
+        state_.altitude_timestamp_ns = state_.timestamp_ns;
         state_.satellites =
             static_cast<uint8_t>(12 + static_cast<int>(std::sin(elapsed * 0.1) * 3));
         // Issue #716 — SimulatedFCLink has no real preflight; mark armable

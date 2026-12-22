@@ -511,6 +511,9 @@ static_assert(sizeof(TakeoffResult) == 24 && std::is_trivially_copyable_v<Takeof
 // ═══════════════════════════════════════════════════════════
 // FC State (Process 5 → Process 4)
 // ═══════════════════════════════════════════════════════════
+inline constexpr uint8_t kFCModeRtl         = 3;
+inline constexpr size_t  kLegacyFCStateSize = 64;
+
 struct FCState {
     uint64_t timestamp_ns{0};
     float    gps_lat{0.0f}, gps_lon{0.0f}, gps_alt{0.0f};
@@ -540,6 +543,9 @@ struct FCState {
     bool    armable{false};
     uint8_t gps_fix_type{0};
     uint8_t satellites_visible{0};
+    uint8_t reserved[2]{};
+    // Independent of timestamp_ns, which can advance on velocity updates.
+    uint64_t altitude_timestamp_ns{0};
 
     [[nodiscard]] bool validate() const {
         return std::isfinite(battery_voltage) && battery_voltage >= 0.0f &&
@@ -554,9 +560,8 @@ struct FCState {
 // IpcWaypoint / FaultOverrides etc).  A future field addition that changes
 // `sizeof(FCState)` MUST bump kWireVersion (ipc/wire_format.h) and update
 // contracts/topics.json — tests/test_contracts_manifest.cpp turns any drift
-// into a CI failure (Issue #806 / ADR-017).  Until cross-version FCState
-// deserialisation lands (#806 Phase 3), treat `sizeof(FCState)` as part of
-// the public IPC ABI.
+// into a CI failure (Issue #806 / ADR-017).
+static_assert(offsetof(FCState, altitude_timestamp_ns) == kLegacyFCStateSize);
 static_assert(std::is_trivially_copyable_v<FCState>,
               "FCState must be trivially copyable for Zenoh raw wire format");
 static_assert(std::is_standard_layout_v<FCState>,

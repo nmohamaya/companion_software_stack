@@ -47,10 +47,11 @@ struct DispatchResult {
     drone::ipc::WireMessageType msg_type   = drone::ipc::WireMessageType::UNKNOWN;
 };
 
-inline constexpr uint8_t kLegacyReplayWireVersion = 4;
+inline constexpr uint8_t kLegacyReplayWireVersion        = 4;
+inline constexpr uint8_t kFCAltitudeTimestampWireVersion = 6;
 
 [[nodiscard]] inline bool supports_replay_version(uint8_t version) {
-    return version == kLegacyReplayWireVersion || version == drone::ipc::kWireVersion;
+    return version >= kLegacyReplayWireVersion && version <= drone::ipc::kWireVersion;
 }
 
 /// Virtual interface for replay consumers.
@@ -99,6 +100,8 @@ template<typename Handler>
         size_t expected_size = sizeof(T);
         if constexpr (std::is_same_v<T, SystemHealth>) {
             if (version == kLegacyReplayWireVersion) expected_size = kLegacySystemHealthSize;
+        } else if constexpr (std::is_same_v<T, FCState>) {
+            if (version < kFCAltitudeTimestampWireVersion) expected_size = kLegacyFCStateSize;
         }
         if (entry.payload.size() != expected_size ||
             entry.header.wire_header.payload_size != expected_size)

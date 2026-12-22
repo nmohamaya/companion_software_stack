@@ -723,7 +723,7 @@ escalation-only policy (never downgrade from a previously applied action).
 
 ---
 
-### test_mission_state_tick.cpp — 60 tests
+### test_mission_state_tick.cpp — 65 tests
 
 **What it tests:** `MissionStateTick` — per-tick FSM logic for all mission
 states (PREFLIGHT, TAKEOFF, NAVIGATE, NAVIGATE_UNSTUCK, RTL, LAND) with
@@ -741,8 +741,8 @@ cases.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `MissionStateTickTakeoffResultTest` | 6 | Failed dispatch with airborne telemetry, Hold renewal and LAND priority, stale outcomes, missing/accepted outcome deadlines, and fresh altitude before or at the deadline. |
-| `MissionStateTickTest` | 21 | Fresh zero-velocity setpoints during armed LOITER (#850), PREFLIGHT ARM retry, armed → TAKEOFF transition, takeoff altitude threshold, SURVEY yaw sweep + grid promotion, waypoint reached + payload trigger, mission complete → RTL, disarm detection during NAVIGATE, NAVIGATE_UNSTUCK disarm-abort (#503), RTL disarm → IDLE, landed transition → IDLE + fault reset, land_sent guard, waypoint overshoot advances to next, survey target_yaw wrapping to [-π,π], **Issue #716 PREFLIGHT ARM gating**: waits when `fc_state.armable=false`, fires ARM on armable transition true, does not resend ARM within retry interval, handles armable true→false→true flicker without spurious re-arm |
+| `MissionStateTickTakeoffResultTest` | 16 | Outcome and altitude delivery order, independent altitude freshness, outcome and altitude deadlines, home-pose readiness, FC-initiated RTL during confirmation and Hold renewal, and LAND priority. |
+| `MissionStateTickTest` | 22 | Fresh zero-velocity setpoints during armed LOITER (#850), PREFLIGHT ARM retry, armed → TAKEOFF transition, SURVEY yaw sweep + grid promotion, waypoint reached + payload trigger, mission complete → RTL, disarm detection during NAVIGATE, NAVIGATE_UNSTUCK disarm-abort (#503), RTL disarm → IDLE, landed transition → IDLE + fault reset, land_sent guard, waypoint overshoot advances to next, survey target_yaw wrapping to [-π,π], **Issue #716 PREFLIGHT ARM gating**: waits when `fc_state.armable=false`, fires ARM on armable transition true, does not resend ARM within retry interval, handles armable true→false→true flicker without spurious re-arm |
 | `MissionStateTickDebounceTest` | 7 | **Issue #740 ARM-gate stability debounce**: flicker resets the stability window (no premature ARM after EKF2 blip); continuous armable for the full window fires ARM exactly once; continuous armable below the window does not fire ARM. **PR #743 additions**: clock-rewind safety guard (false-green protection against unsigned-subtraction underflow); ARM-retry × debounce compose correctly at production defaults (no duplicate ARM within 3s retry, second ARM after 3s+); exact-window boundary semantics (3.0s == window_ns counts as elapsed); armed-transition resets `armable_first_seen_ns_` for future re-PREFLIGHT |
 | `MissionStateTickDebounceConfigTest` | 1 | Zero-window config disables the debounce (preserves legacy single-tick behaviour for headless dev / non-Gazebo tests) |
 | `MissionStateTickTakeoffSettleTest` | 6 | **Issue #740 Layer 4 post-ARM settle gate**: takeoff held until N consecutive settled (level + near-zero-velocity) FCState observations, fires exactly on the Nth; tilt excursion mid-window resets the counter; **velocity excursion** mid-window resets (PR #763 review); **non-finite (NaN) FC estimate** counts as excursion, isolating the `std::isfinite` guard (PR #763 review); a disarm mid-window clears the counter so a re-arm must re-accumulate the full N; **never-settles** holds PREFLIGHT indefinitely (fail-safe, escalation tracked in #718) |
@@ -869,7 +869,7 @@ hover-fallback counter (Issue #645), and pure-pursuit look-ahead.
 
 ## P5 — Comms
 
-### test_comms_heartbeat.cpp — 14 tests
+### test_comms_heartbeat.cpp — 17 tests
 
 Covers trajectory age at the source, periodic replay before the deadline,
 Hold at the deadline, rejected Hold retries, continued Hold after planner
@@ -877,7 +877,7 @@ input resumes, and fresh motion after a new successful arm. Transmit-loop
 tests cover rejected LAND and RTL with no stop packet, commands after a
 planner restart, stale command rejection and planner escalation after a short
 comms Hold. TAKEOFF outcomes correlate to the original command. Recovery
-Hold retries suspend trajectories and yield to LAND.
+Hold retries suspend trajectories and yield to LAND or FC-initiated RTL.
 
 
 ### test_comms.cpp — 13 tests

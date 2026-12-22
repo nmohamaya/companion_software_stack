@@ -35,7 +35,7 @@ namespace drone::ipc {
 static constexpr uint32_t kWireMagic = 0x4E4F5244;  // "DRON" LE
 
 /// Wire format version.  Increment on breaking layout changes.
-static constexpr uint8_t kWireVersion = 5;  // SystemHealth includes per-process thread faults
+static constexpr uint8_t kWireVersion = 6;  // FCState includes an altitude observation timestamp
 
 /// Message type identifiers for wire format routing.
 /// Values are stable — never renumber existing entries.

@@ -96,6 +96,12 @@ TEST(CommsHeartbeatTest, LandingCancelsPendingHoldAndRearmRequiresNewSetpoint) {
 
 class RecordingFCLink : public drone::hal::SimulatedFCLink {
 public:
+    drone::hal::FCState receive_state() override {
+        auto state = SimulatedFCLink::receive_state();
+        if (native_rtl) state.flight_mode = drone::ipc::kFCModeRtl;
+        return state;
+    }
+
     bool send_takeoff(float) override {
         ++takeoff_calls;
         return accept_takeoff;
@@ -119,6 +125,7 @@ public:
     std::vector<uint8_t> modes;
     bool                 reject_next_mode = false;
     bool                 accept_takeoff   = true;
+    bool                 native_rtl       = false;
     int                  takeoff_calls    = 0;
 };
 
@@ -289,6 +296,40 @@ TEST_F(FCTransmitterTest, ShortStallLatchesHoldAndStartsPlannerEscalation) {
     fc_state.timestamp_ns        = after_timeout;
     const auto rtl               = faults.evaluate({}, fc_state, after_timeout, after_timeout);
     EXPECT_EQ(rtl.recommended_action, drone::ipc::FaultAction::RTL);
+}
+
+TEST_F(FCTransmitterTest, RecoveryHoldPreservesNativeRtlAndAllowsOperatorLand) {
+    using drone::ipc::FCCommandType;
+    fc.native_rtl = true;
+    transmitter.tick(command_at(FCCommandType::HOLD, 1, ns(1s)), motion_at(ns(1s)));
+    EXPECT_TRUE(fc.modes.empty());
+    EXPECT_TRUE(fc.velocities.empty());
+
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::LAND, 2, ns(1250ms)), {});
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{2});
+}
+
+TEST_F(FCTransmitterTest, NativeRtlBetweenHoldAttemptsCancelsTheRetry) {
+    using drone::ipc::FCCommandType;
+    fc.reject_next_mode = true;
+    transmitter.tick(command_at(FCCommandType::HOLD, 1, ns(1s)), {});
+    ASSERT_EQ(fc.modes, std::vector<uint8_t>{0});
+
+    fc.native_rtl = true;
+    clock.mock().advance_ms(250);
+    transmitter.tick({}, motion_at(ns(1250ms)));
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::HOLD, 2, ns(1500ms)), {});
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{0});
+    EXPECT_TRUE(fc.velocities.empty());
+}
+
+TEST_F(FCTransmitterTest, NativeRtlBlocksEvenAFreshSetpoint) {
+    fc.native_rtl = true;
+    transmitter.tick({}, motion_at(ns(1s)));
+    EXPECT_TRUE(fc.velocities.empty());
+    EXPECT_TRUE(fc.modes.empty());
 }
 
 }  // namespace

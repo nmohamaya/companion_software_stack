@@ -46,10 +46,11 @@ static void fc_rx_thread(drone::hal::IFCLink& fc, drone::ipc::IPublisher<drone::
         auto hb = fc.receive_state();
 
         drone::ipc::FCState state{};
-        state.timestamp_ns      = hb.timestamp_ns;
-        state.battery_voltage   = hb.battery_voltage;
-        state.battery_remaining = hb.battery_percent;
-        state.rel_alt           = hb.altitude_rel;
+        state.timestamp_ns          = hb.timestamp_ns;
+        state.battery_voltage       = hb.battery_voltage;
+        state.battery_remaining     = hb.battery_percent;
+        state.rel_alt               = hb.altitude_rel;
+        state.altitude_timestamp_ns = hb.altitude_timestamp_ns;
         // Issue #740 Layer 4 (PR #763 Copilot review fix): wire the HAL's
         // full attitude + NED velocity through to the IPC FCState so the
         // planner's post-ARM settle gate can read real FC-reported

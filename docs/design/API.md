@@ -585,11 +585,12 @@ monotonic timestamp and sequence ID. `ACCEPTED` means the FC link reported
 success. `SEND_FAILED` means it could not confirm the command.
 `MOTION_BLOCKED` means P5's motion gate withheld the command.
 
-P4 uses fresh, armed FC telemetry to confirm takeoff altitude. A dispatch
-failure or expired confirmation deadline moves P4 into LOITER with
-`FAULT_TAKEOFF_UNCONFIRMED` and requests FC Hold. P5 suspends trajectories
-and retries Hold until the FC accepts it or LAND or RTL takes priority.
-The operator can still issue LAND or RTL during recovery.
+P4 requires a matching acceptance within eight seconds and a fresh
+altitude observation captured after dispatch while the FC is armed. A
+dispatch failure or expired deadline moves P4 into LOITER with
+`FAULT_TAKEOFF_UNCONFIRMED` and requests FC Hold. P4 monitors an observed
+FC return during takeoff, and P5 checks FC mode before Hold and suppresses
+setpoints when it sees onboard RTL. Operator LAND and RTL keep priority.
 
 ### `FCState`
 
@@ -597,7 +598,7 @@ Flight controller telemetry (P5 to P4, P7).
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `timestamp_ns` | `uint64_t` | Monotonic clock nanoseconds |
+| `timestamp_ns` | `uint64_t` | Monotonic time of the general FC state sample. MAVLink advances it with velocity updates. |
 | `gps_lat/lon/alt` | `float` | GPS position |
 | `rel_alt` | `float` | Relative altitude (m) |
 | `roll/pitch/yaw` | `float` | Attitude (radians) |
@@ -610,8 +611,13 @@ Flight controller telemetry (P5 to P4, P7).
 | `armable` | `bool` | True once FC reports preflight checks passed (Issue #716). MAVSDK: `Telemetry::health_all_ok` (EKF2 converged + sensors initialized + GPS lock). Cosys/Simulated: true once connected (SimpleFlight has no real preflight check). P4 `mission_planner::tick_preflight` gates the ARM command on this flag to avoid racing PX4's EKF2 init on cold-start Gazebo SITL boots. |
 | `gps_fix_type` | `uint8_t` | GPS fix type |
 | `satellites_visible` | `uint8_t` | GPS satellite count |
+| `altitude_timestamp_ns` | `uint64_t` | Monotonic time of the relative-altitude observation (0 = unavailable). MAVLink advances it with position updates. |
 
 **Topic:** `/fc_state` to Zenoh key `drone/comms/fc_state`
+
+Wire version 6 appends the altitude timestamp. Replay of versions 4 and 5
+preserves the original FC telemetry and sets the missing altitude
+timestamp to zero.
 
 ### `GCSCommandType` (enum)
 

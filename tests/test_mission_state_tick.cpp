@@ -1084,10 +1084,11 @@ class MissionStateTickTakeoffResultTest : public MissionStateTickTest {
 protected:
     drone::util::ScopedMockClock clock{1'000'000'000};
     MissionStateTick             tick{config};
-    const Pose                   pose = make_pose(0, 0, 0);
+    Pose                         pose = make_pose(0, 0, 0);
 
     void update(FCState state) {
-        state.timestamp_ns = clock.mock().now_ns();
+        state.timestamp_ns          = clock.mock().now_ns();
+        state.altitude_timestamp_ns = state.timestamp_ns;
         do_tick(pose, state, tick);
     }
 
@@ -1113,7 +1114,7 @@ TEST_F(MissionStateTickTakeoffResultTest, FailedSendRequestsHoldEvenWithAirborne
     result.outcome = TakeoffOutcome::SEND_FAILED;
     tick.observe_takeoff_result(result);
     clock.mock().advance_ms(100);
-    update(make_fc(true, 2.0f));
+    update(make_fc(true, 9.5f));
     expect_hold();
 
     clock.mock().advance_ms(100);
@@ -1129,6 +1130,33 @@ TEST_F(MissionStateTickTakeoffResultTest, FailedSendRequestsHoldEvenWithAirborne
     update(make_fc(true, 2.0f));
     EXPECT_EQ(fsm.state(), MissionState::LAND);
     EXPECT_EQ(fc_calls.size(), 3u);
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, MatchingFailureAfterTargetAltitudeStillRequestsHold) {
+    auto result = request_takeoff();
+    clock.mock().advance_s(5);
+    update(make_fc(true, 9.5f));
+    ASSERT_EQ(fsm.state(), MissionState::TAKEOFF);
+    ASSERT_TRUE(traj_pub.messages().empty());
+
+    result.outcome = TakeoffOutcome::SEND_FAILED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
+    expect_hold();
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, MatchingAcceptanceAtResultDeadlineRequestsHold) {
+    auto result = request_takeoff();
+    clock.mock().advance_ms(7900);
+    update(make_fc(true, 9.5f));
+    ASSERT_EQ(fsm.state(), MissionState::TAKEOFF);
+
+    clock.mock().advance_ms(100);
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    update(make_fc(true, 9.5f));
+    expect_hold();
 }
 
 TEST_F(MissionStateTickTakeoffResultTest, CachedResultsCannotExtendTheWaitWithUnknownTelemetry) {
@@ -1173,6 +1201,67 @@ TEST_F(MissionStateTickTakeoffResultTest, ObservedTakeoffCompletesWithATimelyFre
     EXPECT_EQ(fc_calls.size(), 1u);
 }
 
+TEST_F(MissionStateTickTakeoffResultTest, NewVelocityCannotRefreshCachedAltitude) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+
+    auto fc = make_fc(true, 9.5f);
+    clock.mock().advance_ms(100);
+    fc.timestamp_ns          = clock.mock().now_ns();
+    fc.altitude_timestamp_ns = result.command_timestamp_ns;
+    do_tick(pose, fc, tick);
+    ASSERT_EQ(fsm.state(), MissionState::TAKEOFF);
+
+    // A post-command altitude sample can also expire independently of velocity.
+    fc.altitude_timestamp_ns = fc.timestamp_ns;
+    clock.mock().advance_s(4);
+    fc.timestamp_ns = clock.mock().now_ns();
+    do_tick(pose, fc, tick);
+    ASSERT_EQ(fsm.state(), MissionState::TAKEOFF);
+    ASSERT_TRUE(traj_pub.messages().empty());
+
+    update(fc);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, ObservedRtlOwnsFlightEvenAtTakeoffAltitudeAndDeadline) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_s(60);
+    auto returning        = make_fc(true, 9.5f);
+    returning.flight_mode = kFCModeRtl;
+    update(returning);
+    ASSERT_EQ(fsm.state(), MissionState::RTL);
+
+    clock.mock().advance_s(10);
+    update({});
+    EXPECT_EQ(fsm.state(), MissionState::RTL);
+    update(returning);
+    EXPECT_EQ(fsm.state(), MissionState::RTL);
+    EXPECT_EQ(fc_calls.size(), 1u);
+    EXPECT_TRUE(traj_pub.messages().empty());
+
+    update(make_fc(false, 0));
+    EXPECT_EQ(fsm.state(), MissionState::IDLE);
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, OnboardReturnInterruptsTakeoffHoldRenewal) {
+    request_takeoff();
+    clock.mock().advance_s(8);
+    update({});
+    expect_hold();
+
+    clock.mock().advance_s(1);
+    auto returning        = make_fc(true, 2.0f);
+    returning.flight_mode = kFCModeRtl;
+    update(returning);
+    EXPECT_EQ(fsm.state(), MissionState::RTL);
+    EXPECT_EQ(fc_calls.size(), 2u);
+    EXPECT_TRUE(traj_pub.messages().empty());
+}
+
 TEST_F(MissionStateTickTakeoffResultTest, FirstTargetAltitudeOnTheDeadlineRequestsHold) {
     auto result    = request_takeoff();
     result.outcome = TakeoffOutcome::ACCEPTED;
@@ -1190,74 +1279,63 @@ TEST_F(MissionStateTickTakeoffResultTest, ExistingLoiterResponseCancelsUnconfirm
     expect_hold();
 }
 
-TEST_F(MissionStateTickTest, TakeoffTransitionsAtTargetAlt) {
-    // First get to TAKEOFF
-    fsm.on_takeoff();
+TEST_F(MissionStateTickTakeoffResultTest,
+       TargetAltitudeBeforeAcceptanceCanCompleteAfterAcceptance) {
+    auto result = request_takeoff();
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
     ASSERT_EQ(fsm.state(), MissionState::TAKEOFF);
-
-    auto pose = make_pose(0, 0, 0);
-    auto fc   = make_fc(true, 9.5f);  // >= 10.0 * 0.9 = 9.0
-
-    do_tick(pose, fc);
-
-    // The already-dispatched takeoff advanced to navigation
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    update(make_fc(true, 9.5f));
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
 }
 
-TEST_F(MissionStateTickTest, TakeoffStaysIfBelowAlt) {
-    fsm.on_takeoff();
-    auto pose = make_pose(0, 0, 0);
-    auto fc   = make_fc(true, 5.0f);  // below 9.0
-
-    do_tick(pose, fc);
-
+TEST_F(MissionStateTickTakeoffResultTest, TakeoffStaysIfBelowAlt) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 5.0f));
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
 }
 
 // ═══════════════════════════════════════════════════════════
 // HOME RECORDING: race condition guards
 // ═══════════════════════════════════════════════════════════
-TEST_F(MissionStateTickTest, HomeNotRecordedFromDefaultPose) {
-    fsm.on_takeoff();
+TEST_F(MissionStateTickTakeoffResultTest, HomeNotRecordedFromDefaultPose) {
     // Default-constructed pose has timestamp_ns=0 — must NOT record home
-    Pose default_pose{};
-    auto fc = make_fc(true, 9.5f);  // altitude reached
-
-    do_tick(default_pose, fc);
-
-    // Should stay in TAKEOFF because home was not recorded
+    pose           = {};
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
 }
 
-TEST_F(MissionStateTickTest, TakeoffDefersNavigateUntilHomeRecorded) {
-    fsm.on_takeoff();
-
-    // Tick 1: altitude reached but no real pose yet
-    Pose default_pose{};
-    auto fc = make_fc(true, 9.5f);
-    do_tick(default_pose, fc);
+TEST_F(MissionStateTickTakeoffResultTest, TakeoffDefersNavigateUntilHomeRecorded) {
+    pose           = {};
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
 
-    // Tick 2: real pose arrives → home recorded → transition
-    auto real_pose = make_pose(5.0f, 10.0f, 0.0f);
-    do_tick(real_pose, fc);
+    pose = make_pose(5.0f, 10.0f, 0.0f);
+    update(make_fc(true, 9.5f));
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
 }
 
-TEST_F(MissionStateTickTest, HomeRecordedDuringPreflight) {
-    // Home should be recorded from any state once a real pose arrives
-    EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT);
-
-    auto pose = make_pose(7.0f, 3.0f, 0.0f);
-    auto fc   = make_fc(true, 0.0f);
-    do_tick(pose, fc);
-
-    // Now transition through to TAKEOFF and reach altitude
-    EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
-    fc = make_fc(true, 9.5f);
-    do_tick(pose, fc);
-
-    // Should transition directly to NAVIGATE since home was already recorded
+TEST_F(MissionStateTickTakeoffResultTest, HomeRecordedDuringPreflight) {
+    pose           = make_pose(7.0f, 3.0f, 0.0f);
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    pose = {};
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
 }
 

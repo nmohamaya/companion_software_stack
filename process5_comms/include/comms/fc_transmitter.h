@@ -29,7 +29,8 @@ public:
             takeoff = handle_command(command, now);
             now     = util::get_clock().now_ns();
         }
-        if (safety_mode_ && !mode_accepted_ && now >= next_mode_attempt_ns_) {
+        if (safety_mode_ && !mode_accepted_ && now >= next_mode_attempt_ns_ &&
+            (*safety_mode_ != kHoldMode || !preserve_fc_return())) {
             mode_accepted_ = fc_.send_mode(*safety_mode_);
             if (!mode_accepted_) log_mode_failure();
             now                   = util::get_clock().now_ns();
@@ -62,7 +63,7 @@ private:
     static constexpr uint8_t  kHoldMode        = 0;
     static constexpr uint8_t  kGuidedMode      = 1;
     static constexpr uint8_t  kLandMode        = 2;
-    static constexpr uint8_t  kRtlMode         = 3;
+    static constexpr uint8_t  kRtlMode         = ipc::kFCModeRtl;
     static constexpr uint64_t kMaxCommandAgeNs = 5'000'000'000;
     static constexpr uint64_t kModeRetryNs     = 250'000'000;
 
@@ -106,15 +107,17 @@ private:
                     hold_since_ns_.store(0, std::memory_order_release);
                 }
                 break;
-            case ipc::FCCommandType::TAKEOFF:
+            case ipc::FCCommandType::TAKEOFF: {
                 DRONE_LOG_INFO("[Comms] FC cmd: TAKEOFF to {:.1f}m corr={:#x}", command.param1,
                                command.correlation_id);
-                sent    = permit_motion && fc_.send_takeoff(command.param1);
+                const bool can_take_off = permit_motion && !preserve_fc_return();
+                sent                    = can_take_off && fc_.send_takeoff(command.param1);
                 takeoff = ipc::TakeoffResult{command.timestamp_ns, command.sequence_id,
-                                             !permit_motion ? ipc::TakeoffOutcome::MOTION_BLOCKED
-                                             : sent         ? ipc::TakeoffOutcome::ACCEPTED
-                                                            : ipc::TakeoffOutcome::SEND_FAILED};
+                                             !can_take_off ? ipc::TakeoffOutcome::MOTION_BLOCKED
+                                             : sent        ? ipc::TakeoffOutcome::ACCEPTED
+                                                           : ipc::TakeoffOutcome::SEND_FAILED};
                 break;
+            }
             case ipc::FCCommandType::SET_MODE:
                 sent = set_mode(command.param1, permit_motion);
                 break;
@@ -153,7 +156,19 @@ private:
             return true;
         }
         return (!safety_mode_ || mode_accepted_) && (mode != kGuidedMode || permit_motion) &&
-               fc_.send_mode(mode);
+               (mode != kHoldMode || !preserve_fc_return()) && fc_.send_mode(mode);
+    }
+
+    bool preserve_fc_return() {
+        if (fc_.receive_state().flight_mode != kRtlMode) return false;
+        // Treat onboard RTL as already engaged, with the same priority as
+        // an accepted companion RTL. Never resume motion from a cached setpoint.
+        heartbeat_.suspend();
+        last_trajectory_ = {};
+        safety_mode_     = kRtlMode;
+        mode_accepted_   = true;
+        DRONE_LOG_INFO("[Comms] Preserving FC-initiated RTL");
+        return true;
     }
 
     void queue_safety_mode(uint8_t mode) {
@@ -177,6 +192,7 @@ private:
     }
 
     bool send_trajectory(const ipc::TrajectoryCmd& cmd) {
+        if (preserve_fc_return()) return false;
         if (fc_.send_trajectory(cmd.velocity_x, cmd.velocity_y, cmd.velocity_z, cmd.target_yaw)) {
             return true;
         }
@@ -189,6 +205,7 @@ private:
     }
 
     void request_hold(uint64_t now) {
+        if (preserve_fc_return()) return;
         if (hold_since_ns_.load(std::memory_order_relaxed) == 0) {
             hold_since_ns_.store(now, std::memory_order_release);
         }

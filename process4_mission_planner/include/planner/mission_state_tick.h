@@ -187,14 +187,20 @@ public:
     }
 
     void observe_takeoff_result(const drone::ipc::TakeoffResult& result) {
-        if (takeoff_ && takeoff_->outcome == drone::ipc::TakeoffOutcome::UNKNOWN &&
-            result.command_timestamp_ns == takeoff_->command.timestamp_ns &&
-            result.command_sequence_id == takeoff_->command.sequence_id && result.validate()) {
-            takeoff_->outcome = result.outcome;
-            if (result.outcome == drone::ipc::TakeoffOutcome::ACCEPTED) {
-                DRONE_LOG_INFO("[Planner] FC link accepted TAKEOFF seq={}",
-                               result.command_sequence_id);
-            }
+        using drone::ipc::TakeoffOutcome;
+        if (!takeoff_ || takeoff_->outcome != TakeoffOutcome::UNKNOWN || !result.validate() ||
+            result.command_timestamp_ns != takeoff_->command.timestamp_ns ||
+            result.command_sequence_id != takeoff_->command.sequence_id) {
+            return;
+        }
+        const auto now_ns = drone::util::get_clock().now_ns();
+        if (now_ns < result.command_timestamp_ns ||
+            now_ns - result.command_timestamp_ns >= kTakeoffResultTimeoutNs) {
+            return;
+        }
+        takeoff_->outcome = result.outcome;
+        if (result.outcome == TakeoffOutcome::ACCEPTED) {
+            DRONE_LOG_INFO("[Planner] FC link accepted TAKEOFF seq={}", result.command_sequence_id);
         }
     }
 
@@ -209,6 +215,20 @@ public:
               PreflightReadiness preflight) {
         // Record home position from the first real pose, regardless of state.
         try_record_home(pose);
+
+        if (fsm.state() != MissionState::RTL) observing_fc_return_ = false;
+        const bool confirming_takeoff = fsm.state() == MissionState::PREFLIGHT ||
+                                        fsm.state() == MissionState::TAKEOFF ||
+                                        (fsm.state() == MissionState::LOITER &&
+                                         (takeoff_ || flight_state_.takeoff_unconfirmed));
+        if (confirming_takeoff && fc_state.armed &&
+            fc_state.flight_mode == drone::ipc::kFCModeRtl &&
+            has_fresh_fc_state(fc_state, drone::util::get_clock().now_ns())) {
+            DRONE_LOG_WARN("[Planner] FC already returning — monitoring onboard RTL");
+            takeoff_.reset();
+            observing_fc_return_ = true;
+            fsm.on_rtl();
+        }
 
         // Pause promotion during RTL/LAND — the drone is descending to a
         // known-safe location and ground-feature detections would pollute the
@@ -343,6 +363,7 @@ private:
         drone::ipc::TakeoffOutcome outcome{drone::ipc::TakeoffOutcome::UNKNOWN};
     };
     std::optional<TakeoffAttempt> takeoff_;
+    bool                          observing_fc_return_{false};
     uint64_t                      last_takeoff_hold_ns_{0};
     static constexpr uint64_t     kTakeoffResultTimeoutNs = 8'000'000'000ULL;
 
@@ -874,34 +895,35 @@ private:
     void tick_takeoff(MissionFSM& fsm, const drone::ipc::FCState& fc_state,
                       const FCSendFn& send_fc) {
         using drone::ipc::TakeoffOutcome;
-        const auto now_ns = drone::util::get_clock().now_ns();
-        const bool at_altitude =
-            fc_state.armed && has_fresh_fc_state(fc_state, now_ns) &&
-            std::isfinite(fc_state.rel_alt) && fc_state.rel_alt >= config_.takeoff_alt_m * 0.9f &&
-            (!takeoff_ || fc_state.timestamp_ns > takeoff_->command.timestamp_ns);
-        if (takeoff_) {
-            const auto sent_ns    = takeoff_->command.timestamp_ns;
-            const auto outcome    = takeoff_->outcome;
-            const auto timeout_ns = static_cast<uint64_t>(config_.takeoff_timeout_s) *
-                                    1'000'000'000ULL;
-            const char* failure = nullptr;
-            if (now_ns < sent_ns) {
-                failure = "clock moved behind the TAKEOFF request";
-            } else if (outcome == TakeoffOutcome::SEND_FAILED) {
-                failure = "FC link did not confirm the command";
-            } else if (outcome == TakeoffOutcome::MOTION_BLOCKED) {
-                failure = "comms blocked motion";
-            } else if (now_ns - sent_ns >= timeout_ns) {
-                failure = "takeoff confirmation deadline expired";
-            } else if (!at_altitude && outcome == TakeoffOutcome::UNKNOWN &&
-                       now_ns - sent_ns >= kTakeoffResultTimeoutNs) {
-                failure = "comms result timed out";
-            }
-            if (failure) {
-                hold_unconfirmed_takeoff(fsm, send_fc, failure);
-                return;
-            }
+        if (!takeoff_) return;
+        const auto now_ns     = drone::util::get_clock().now_ns();
+        const auto sent_ns    = takeoff_->command.timestamp_ns;
+        const auto outcome    = takeoff_->outcome;
+        const auto timeout_ns = static_cast<uint64_t>(config_.takeoff_timeout_s) * 1'000'000'000ULL;
+        const char* failure   = nullptr;
+        if (now_ns < sent_ns) {
+            failure = "clock moved behind the TAKEOFF request";
+        } else if (outcome == TakeoffOutcome::SEND_FAILED) {
+            failure = "FC link did not confirm the command";
+        } else if (outcome == TakeoffOutcome::MOTION_BLOCKED) {
+            failure = "comms blocked motion";
+        } else if (now_ns - sent_ns >= timeout_ns) {
+            failure = "takeoff confirmation deadline expired";
+        } else if (outcome == TakeoffOutcome::UNKNOWN &&
+                   now_ns - sent_ns >= kTakeoffResultTimeoutNs) {
+            failure = "comms result timed out";
         }
+        if (failure) {
+            hold_unconfirmed_takeoff(fsm, send_fc, failure);
+            return;
+        }
+        const auto altitude_ns = fc_state.altitude_timestamp_ns;
+        const bool at_altitude = outcome == TakeoffOutcome::ACCEPTED && fc_state.armed &&
+                                 has_fresh_fc_state(fc_state, now_ns) && altitude_ns > sent_ns &&
+                                 altitude_ns <= now_ns &&
+                                 now_ns - altitude_ns <= kFCStateFreshnessNs &&
+                                 std::isfinite(fc_state.rel_alt) &&
+                                 fc_state.rel_alt >= config_.takeoff_alt_m * 0.9f;
         if (!at_altitude) return;
         if (!home_recorded_) {
             if (!home_warn_logged_) {
@@ -1432,6 +1454,15 @@ private:
     // ── RTL: detect disarm, monitor position for LAND ─────────
     void tick_rtl(MissionFSM& fsm, const drone::ipc::Pose& pose,
                   const drone::ipc::FCState& fc_state, const FCSendFn& send_fc) {
+        if (observing_fc_return_) {
+            if (!fc_state.armed &&
+                has_fresh_fc_state(fc_state, drone::util::get_clock().now_ns())) {
+                DRONE_LOG_INFO("[Planner] FC return ended with disarm — mission IDLE");
+                fsm.on_landed();
+                fault_exec_reset_ = true;
+            }
+            return;
+        }
         if (flight_state_.nav_was_armed && !fc_state.armed) {
             DRONE_LOG_WARN("[Planner] Vehicle disarmed during RTL — mission IDLE");
             fsm.on_landed();
