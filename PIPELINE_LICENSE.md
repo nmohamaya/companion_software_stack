@@ -13,7 +13,7 @@ This license applies to the following files and directories in this repository:
 - `scripts/orchestrator/` — Pipeline orchestrator (Python)
 - `tasks/` — Work tracking files
 
-All other files in this repository are licensed under the [GNU Affero General Public License v3.0](LICENSE).
+For material outside this list, see the [drone stack license](LICENSE) and applicable third-party notices. The academic grant does not cover this pipeline. Rights previously granted for earlier versions are unaffected.
 
 ## Terms
 
@@ -38,7 +38,7 @@ To obtain a commercial license, see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.m
 
 ## Contact
 
-For commercial licensing inquiries:
+For agent pipeline licensing and permission requests, email Naveen Mohanan at [naveen.mohanan@hotmail.com](mailto:naveen.mohanan@hotmail.com).
 
 - **LinkedIn:** [Naveen Mohanan](https://www.linkedin.com/in/naveen-mohanan)
 - **GitHub:** [@nmohamaya](https://github.com/nmohamaya)

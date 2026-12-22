@@ -2,17 +2,18 @@ Companion Software Stack
 Copyright (c) 2025-2026 Naveen Mohanan
 All rights reserved.
 
-This product contains software developed by Naveen Mohanan and licensed
-under the terms set out in `LICENSE` (currently GNU Affero General Public
-License v3.0) and `COMMERCIAL_LICENSE.md`. A subset of files identified in
-`PIPELINE_LICENSE.md` is separately licensed under proprietary terms.
+This version of the drone stack is offered under the Academic Research and
+Teaching License in LICENSE. Other uses require separate rights; see
+COMMERCIAL_LICENSE.md. The agent pipeline is governed by PIPELINE_LICENSE.md.
+Previously granted rights and third-party licenses are unaffected.
 
 ================================================================================
 AI / ML TRAINING — EXPLICIT RESERVATION OF RIGHTS
 ================================================================================
 
-Notwithstanding any grant under `LICENSE`, the copyright holder expressly
-RESERVES ALL RIGHTS in this work for the purposes of:
+To the extent permitted by law, the copyright holder reserves rights in
+the covered material for the following uses, except as independently
+authorized by applicable law or an existing license or written agreement:
 
   - Training, fine-tuning, distillation, or otherwise adapting any
     machine-learning model, including but not limited to large language
@@ -32,31 +33,15 @@ RESERVES ALL RIGHTS in this work for the purposes of:
     Council of 17 April 2019 on copyright and related rights in the
     Digital Single Market.
 
-This reservation is made:
-
-  - Under Article 4(3) of EU Directive 2019/790 — the rightsholder hereby
-    expressly reserves the right to opt out of text-and-data mining, by
-    appropriate means in a machine-readable format (this NOTICE file,
-    the accompanying `.github/robots.txt`, the accompanying
-    `ai.robots.txt`, and the LICENSE terms).
-
-  - Under United States copyright law (17 U.S.C. § 106) — the rightsholder
-    reserves the exclusive rights of reproduction, preparation of
-    derivative works, and public distribution, and explicitly does not
-    grant a licence for the AI/ML training purposes enumerated above.
-
-  - Under United Kingdom copyright law (Copyright, Designs and Patents
-    Act 1988) — the rightsholder reserves all rights including those
-    that would otherwise be subject to the proposed (but not yet
-    enacted) UK text-and-data-mining exception.
-
-Use of this work for any of the purposes enumerated above without
-express prior written permission from the copyright holder constitutes
-copyright infringement and is prosecuted to the maximum extent of
-applicable law.
+Where applicable, this includes a reservation under Article 4(3) of
+Directive (EU) 2019/790. This notice does not override statutory exceptions,
+including applicable scientific research exceptions, or add restrictions to
+previously licensed copies. The repository also signals its preferences in
+.github/robots.txt and ai.robots.txt.
 
 For licensing inquiries regarding AI/ML training, dataset construction,
-or any other text-and-data mining use, contact:
+or any other text-and-data mining use, contact Naveen Mohanan:
+  - Email: naveen.mohanan@hotmail.com
   - LinkedIn: https://www.linkedin.com/in/naveen-mohanan
   - GitHub: @nmohamaya
 

@@ -1,43 +1,18 @@
 # Commercial License
 
-## Licensing Structure
+## When to request a separate agreement
 
-This repository contains two separately licensed components:
+The [academic license](LICENSE) covers qualifying teaching and research, not commercial use. For commercial integration, internal company evaluation, industry-sponsored research, redistribution, or another use outside that grant, request written permission from the author. Describe the version, intended use, recipients, and whether you need source redistribution or agent-pipeline access.
 
-### Drone Software Stack (AGPL 3.0)
+This page describes available arrangements. It does not itself grant commercial rights. The signed agreement determines the scope, fees and deliverables. Earlier licenses and agreements are unaffected. Third-party components and model weights are not relicensed here.
 
-All C++ source code, configuration, deployment scripts, tests, and documentation.
-See [LICENSE](LICENSE) for full terms.
-
-You are free to use, modify, and distribute this software under the terms of the AGPL. The key requirement is that if you deploy a modified version of this software (including over a network), you must make your modifications available under the same AGPL 3.0 license.
-
-This is ideal for:
-- Academic research and education
-- Open-source drone projects
-- Hobbyist and personal use
-- Internal evaluation and prototyping
-
-### Agent Pipeline (Proprietary)
-
-The 17-agent development pipeline, skills, orchestrator, and shared context.
-See [PIPELINE_LICENSE.md](PIPELINE_LICENSE.md) for terms.
-
-The pipeline is viewable for reference but requires a commercial license to use, modify, or redistribute. This includes:
-- `.claude/agents/` — Agent role definitions
-- `.claude/skills/` — Skill specifications
-- `.claude/shared-context/` — Shared agent context
-- `scripts/orchestrator/` — Pipeline orchestrator (Python)
-- `tasks/` — Work tracking files
-
-## Commercial License
-
-For organizations that need to use this software **without the AGPL 3.0 copyleft obligations** or that want access to the agent pipeline, a commercial license is available.
+The [agent pipeline](PIPELINE_LICENSE.md) is separate. Its educational viewing permission does not include execution, modification or redistribution.
 
 ### Commercial License Tiers
 
 | Tier | Drone Stack | Agent Pipeline |
 |------|-------------|----------------|
-| **Source License** | Proprietary use rights for the public codebase | Not included |
+| **Source License** | Negotiated rights for the drone stack | Not included |
 | **Enterprise** | + full test suite (see tests/TESTS.md) + design documentation | Not included |
 | **Integration** | + dedicated integration support | **Included: full pipeline, skills, orchestrator** |
 
@@ -50,7 +25,7 @@ For organizations that need to use this software **without the AGPL 3.0 copyleft
 
 **Enterprise:**
 - Everything in Source License
-- Access to the full test suite (1259+ unit and integration tests)
+- Access to the full test suite
 - Design documentation and architecture guides
 
 **Integration:**
@@ -61,7 +36,7 @@ For organizations that need to use this software **without the AGPL 3.0 copyleft
 
 ### Contact
 
-For commercial licensing inquiries, please contact:
+For commercial licensing and permission requests, email Naveen Mohanan at [naveen.mohanan@hotmail.com](mailto:naveen.mohanan@hotmail.com).
 
 - **LinkedIn:** [Naveen Mohanan](https://www.linkedin.com/in/naveen-mohanan)
 - **GitHub:** [@nmohamaya](https://github.com/nmohamaya)
@@ -69,17 +44,18 @@ For commercial licensing inquiries, please contact:
 
 ## FAQ
 
-**Q: Can I use the drone stack for a university research project?**
-A: Yes. Academic use under AGPL 3.0 is free. If you publish modifications, they must also be AGPL 3.0.
+**Can I use the stack for a university thesis?**
 
-**Q: Can I use this in a commercial drone product?**
-A: Yes, under AGPL 3.0 if you open-source your modifications. If you need proprietary modifications, contact us for a commercial license.
+Yes, if you qualify under the [academic license](LICENSE). You can share private modifications with eligible collaborators on the project and publish findings with attribution. Link to the authorized version rather than attaching the code or binaries to your thesis.
 
-**Q: Does the AGPL apply if I only use the software internally?**
-A: AGPL applies when you deploy the software to users over a network or distribute it. Purely internal use (not exposed to external users) does not trigger the copyleft requirement. However, if your drone provides a network service using this software, AGPL applies.
+**Can my startup continue using a university prototype?**
 
-**Q: Can I read and learn from the agent pipeline code?**
-A: Yes. The pipeline is visible in the repo for educational and reference purposes. You may not copy, modify, or use the pipeline files without a commercial Integration license.
+Not under this version's academic grant. Arrange separate rights before transferring the covered software to the company or using it for product development.
 
-**Q: What about the YOLOv8 model?**
-A: The optional YOLOv8n model is separately licensed under AGPL 3.0 by Ultralytics. Our AGPL 3.0 license is fully compatible. For commercial use of YOLOv8, contact Ultralytics for their commercial license.
+**Can I use the agent pipeline for research?**
+
+You may read and cite it. Running or adapting it requires separate permission under the [pipeline terms](PIPELINE_LICENSE.md).
+
+**Does a commercial agreement cover optional models?**
+
+No. Check the [third-party notices](ACKNOWLEDGMENTS.md) and obtain any additional rights you need from the relevant suppliers.
