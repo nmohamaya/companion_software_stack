@@ -476,12 +476,18 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 | Perception, mission planner, payload manager or system monitor | The failed service |
 
 P7 combines process liveliness with the seven `ThreadHealth` streams.
-Reports older than three seconds, including absent reports after the same
-startup grace, mark the process's thread health stale. `SystemHealth`
+A newly observed process reports `STARTING` until it supplies current
+worker health or the three-second startup grace expires. After the grace,
+missing reports and reports older than three seconds are `STALE`. `SystemHealth`
 reports the first affected worker per process and retains a separate
 process liveness flag. A critical worker stall or stale report from comms
 or SLAM raises `critical_failure`. A critical worker stall or stale report
 from perception takes the planner's existing perception-dead path.
+
+P4 holds ARM and takeoff until it has fresh FC telemetry and P7 reports
+that comms and SLAM are alive with usable worker health. P4 surfaces
+critical-process faults during preflight without latching them as airborne
+LOITER or RTL actions. During flight the existing escalation applies.
 
 The v5 `SystemHealth` payload appends thread fault details to the v4
 payload. Current readers accept the legacy payload and default its thread

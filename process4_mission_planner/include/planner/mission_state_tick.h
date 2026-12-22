@@ -161,12 +161,7 @@ public:
             awaiting_startup_fc_ = false;
             return;
         }
-        constexpr uint64_t freshness_ns = 3'000'000'000;
-        if (!fc_state.connected || fc_state.timestamp_ns == 0 ||
-            fc_state.timestamp_ns < startup_ns_ || fc_state.timestamp_ns > now_ns ||
-            now_ns - fc_state.timestamp_ns > freshness_ns || !fc_state.validate()) {
-            return;
-        }
+        if (!has_fresh_fc_state(fc_state, now_ns)) return;
 
         awaiting_startup_fc_ = false;
         if (fc_state.armed) {
@@ -178,6 +173,14 @@ public:
         fsm.on_arm();
     }
 
+    [[nodiscard]] bool has_fresh_fc_state(const drone::ipc::FCState& fc_state,
+                                          uint64_t                   now_ns) const {
+        constexpr uint64_t freshness_ns = 3'000'000'000;
+        return fc_state.connected && fc_state.timestamp_ns != 0 &&
+               fc_state.timestamp_ns >= startup_ns_ && fc_state.timestamp_ns <= now_ns &&
+               now_ns - fc_state.timestamp_ns <= freshness_ns && fc_state.validate();
+    }
+
     /// Execute one tick of the state machine.
     void tick(MissionFSM& fsm, const drone::ipc::Pose& pose, const drone::ipc::FCState& fc_state,
               const drone::ipc::DetectedObjectList& objects, IPathPlanner& planner,
@@ -185,8 +188,8 @@ public:
               StaticObstacleLayer&                                obstacle_layer,
               drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>&  traj_pub,
               drone::ipc::IPublisher<drone::ipc::PayloadCommand>& payload_pub,
-              const FCSendFn& send_fc, uint64_t correlation_id,
-              drone::util::FrameDiagnostics& diag) {
+              const FCSendFn& send_fc, uint64_t correlation_id, drone::util::FrameDiagnostics& diag,
+              bool preflight_inputs_ready) {
         // Record home position from the first real pose, regardless of state.
         try_record_home(pose);
 
@@ -252,7 +255,9 @@ public:
         // No `default:` — exhaustive switch enables -Wswitch to catch new
         // MissionState values the moment they're added (CLAUDE.md safety rule).
         switch (fsm.state()) {
-            case MissionState::PREFLIGHT: tick_preflight(fsm, fc_state, send_fc); break;
+            case MissionState::PREFLIGHT:
+                tick_preflight(fsm, fc_state, send_fc, preflight_inputs_ready);
+                break;
             case MissionState::TAKEOFF: tick_takeoff(fsm, pose, fc_state, send_fc); break;
             case MissionState::SURVEY:
                 tick_survey(fsm, pose, objects, grid_planner, traj_pub);
@@ -503,7 +508,7 @@ private:
     // fault.  Adding a configurable max-PREFLIGHT-wait + escalation to
     // FAULT_FC_PREFLIGHT_TIMEOUT is tracked as #718.
     void tick_preflight(MissionFSM& fsm, const drone::ipc::FCState& fc_state,
-                        const FCSendFn& send_fc) {
+                        const FCSendFn& send_fc, bool inputs_ready) {
         // PR #741 review (4 agents convergent): use a single clock domain
         // (`drone::util::get_clock()`) for ALL PREFLIGHT timing so unit tests
         // with `ScopedMockClock` can drive every throttle deterministically.
@@ -577,6 +582,18 @@ private:
                     static_cast<double>(held_ns) * 1e-9, config_.preflight_warn_s,
                     config_.preflight_timeout_s, fc_state.armable, fc_state.armed);
             }
+        }
+
+        if (!inputs_ready) {
+            armable_first_seen_ns_ = 0;
+            armed_settle_count_    = 0;
+            layer4_eval_count_     = 0;
+            const uint64_t wait_interval_ns =
+                static_cast<uint64_t>(std::max(0, config_.preflight_wait_log_s)) * 1'000'000'000ULL;
+            if (fire_throttled(last_wait_log_time_ns_, now_ns, wait_interval_ns)) {
+                DRONE_LOG_INFO("[Planner] Waiting for fresh FC state and critical worker health");
+            }
+            return;
         }
 
         if (fc_state.armed) {

@@ -243,7 +243,7 @@ TEST_F(GCSCommandHandlerTest, MissionUploadDuringCommsHoldKeepsCurrentMissionInL
     fc.armed   = true;
     fc.rel_alt = 5.0f;
     tick.tick(fsm, pose, fc, {}, *planner, nullptr, *avoider, obstacles, traj_pub, payload_pub,
-              send_fc, 0, diag);
+              send_fc, 0, diag, true);
 
     EXPECT_EQ(fsm.state(), MissionState::LOITER);
     ASSERT_NE(fsm.current_waypoint(), nullptr);

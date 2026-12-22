@@ -169,17 +169,14 @@ public:
     [[nodiscard]] FaultState evaluate(const drone::ipc::SystemHealth& reported_health,
                                       const drone::ipc::FCState&      fc_state,
                                       uint64_t pose_timestamp_ns, uint64_t now_ns,
-                                      uint32_t pose_quality          = 2,
-                                      bool     require_system_health = false) {
+                                      uint32_t pose_quality = 2, bool require_system_health = false,
+                                      bool pre_takeoff = false) {
         FaultState result;
         update_system_health(reported_health, now_ns);
         const bool monitor_lost = system_health_expired(now_ns, require_system_health);
         const drone::ipc::SystemHealth unavailable_health{};
-        const auto&                    health = latest_system_health_ &&
-                                     now_ns - latest_system_health_->timestamp_ns <=
-                                         config_.system_health_timeout_ns
-                                                    ? *latest_system_health_
-                                                    : unavailable_health;
+        const auto*                    recent_health = fresh_system_health(now_ns);
+        const auto& health = recent_health != nullptr ? *recent_health : unavailable_health;
         if (monitor_lost) {
             result.active_faults |= FAULT_SYSTEM_MONITOR_LOST;
             escalate(result, FaultAction::LOITER, "system monitor health reports lost");
@@ -188,7 +185,11 @@ public:
         // ── 1. Critical process death (comms / SLAM) ────────
         if (health.critical_failure) {
             result.active_faults |= FAULT_CRITICAL_PROCESS;
-            escalate(result, FaultAction::LOITER, "critical process unavailable");
+            // Preflight waits for worker readiness. Keep the fault visible without
+            // starting an airborne LOITER/RTL latch while the mission is on the ground.
+            if (!pre_takeoff) {
+                escalate(result, FaultAction::LOITER, "critical process unavailable");
+            }
         }
 
         // ── 2. Pose staleness ───────────────────────────────
@@ -327,6 +328,25 @@ public:
         return result;
     }
 
+    /// Require both flight-critical processes to have reported usable worker health.
+    [[nodiscard]] bool critical_workers_ready(uint64_t now_ns) const {
+        using drone::ipc::ThreadHealthState;
+        const auto* health = fresh_system_health(now_ns);
+        if (health == nullptr || health->critical_failure) return false;
+        const auto* end = health->processes + health->num_processes;
+        for (const auto* name : drone::ipc::kFlightCriticalProcesses) {
+            const auto* entry = std::find_if(health->processes, end, [name](const auto& process) {
+                return std::strncmp(process.name, name, sizeof(process.name)) == 0;
+            });
+            if (entry == end || !entry->alive) return false;
+            const auto state = health->thread_faults[entry - health->processes].state;
+            if (state != ThreadHealthState::HEALTHY && state != ThreadHealthState::DEGRADED) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Reset the escalation state (e.g. after landing / new mission).
     ///
     /// PR #775 review fix (fault-recovery P2 — process-restart docs):
@@ -408,6 +428,14 @@ private:
     bool                                    planner_stall_         = false;  // Issues #718 / #765
     std::optional<uint64_t>                 system_health_reference_ns_;
     std::optional<drone::ipc::SystemHealth> latest_system_health_;
+
+    [[nodiscard]] const drone::ipc::SystemHealth* fresh_system_health(uint64_t now_ns) const {
+        if (!latest_system_health_ || latest_system_health_->timestamp_ns > now_ns ||
+            now_ns - latest_system_health_->timestamp_ns > config_.system_health_timeout_ns) {
+            return nullptr;
+        }
+        return &*latest_system_health_;
+    }
 
     void update_system_health(const drone::ipc::SystemHealth& report, uint64_t now_ns) {
         if (latest_system_health_ && latest_system_health_->timestamp_ns > now_ns) {

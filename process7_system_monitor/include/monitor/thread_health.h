@@ -7,8 +7,7 @@
 
 namespace drone::monitor {
 
-/// Each process publishes about once a second. Allow three missed reports,
-/// including a newly started process whose first report has yet to arrive.
+/// Each process publishes about once a second. Allow three missed reports.
 inline constexpr uint64_t kThreadHealthTimeoutNs = 3'000'000'000;
 
 inline ipc::ProcessThreadFault describe_thread_health(const ipc::ThreadHealth& report,
@@ -21,10 +20,10 @@ inline ipc::ProcessThreadFault describe_thread_health(const ipc::ThreadHealth& r
     const auto timestamp = report.timestamp_ns;
     if (name != expected_process || timestamp == 0 || timestamp < started_ns ||
         timestamp > now_ns || now_ns - timestamp > kThreadHealthTimeoutNs ||
-        report.num_threads > ipc::kMaxTrackedThreads) {
-        if (now_ns >= started_ns && now_ns - started_ns > kThreadHealthTimeoutNs) {
-            fault.state = ThreadHealthState::STALE;
-        }
+        report.num_threads == 0 || report.num_threads > ipc::kMaxTrackedThreads) {
+        fault.state = now_ns >= started_ns && now_ns - started_ns > kThreadHealthTimeoutNs
+                          ? ThreadHealthState::STALE
+                          : ThreadHealthState::STARTING;
         return fault;
     }
 

@@ -747,7 +747,8 @@ System-wide health report (P7 to all).
 
 Wire v5 appends `thread_faults[]`. v5 readers and replay accept the
 legacy v4 payload and default the added fields to healthy. Upgrade P7
-and its consumers together so they agree on the payload size.
+and its consumers together. The `STARTING` state identifies a process
+within its initial report grace and uses the existing v5 layout.
 
 **Topic:** `/system_health` to Zenoh key `drone/monitor/health`
 

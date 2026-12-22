@@ -101,6 +101,59 @@ TEST(FaultManagerTest, CriticalProcessDeath) {
     EXPECT_TRUE(result.active_faults & FAULT_CRITICAL_PROCESS);
 }
 
+TEST(FaultManagerTest, StartupWorkerLossClearsBeforeFlightButLatchesInFlight) {
+    using drone::ipc::ThreadHealthState;
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    auto         fc     = make_fc_ok();
+    auto         now    = health.timestamp_ns;
+    fc.armed            = false;
+    add_process(health, "slam_vio_nav", true);
+    auto evaluate_preflight = [&] {
+        return mgr.evaluate(health, fc, now, now, 2, false, true);
+    };
+
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+    EXPECT_EQ(evaluate_preflight().active_faults, FAULT_NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));  // Comms has not announced itself.
+
+    add_process(health, "comms", true);
+    health.thread_faults[1].state = ThreadHealthState::STARTING;
+    health.timestamp_ns           = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    health.thread_faults[1].state = ThreadHealthState::STALE;
+    health.critical_failure       = true;
+    health.timestamp_ns           = now += 4 * S;
+    const auto delayed_start      = evaluate_preflight();
+    EXPECT_TRUE(delayed_start.active_faults & FAULT_CRITICAL_PROCESS);
+    EXPECT_EQ(delayed_start.recommended_action, FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    health.thread_faults[1].state = ThreadHealthState::HEALTHY;
+    health.critical_failure       = false;
+    health.timestamp_ns           = ++now;
+    EXPECT_EQ(evaluate_preflight().recommended_action, FaultAction::NONE);
+    EXPECT_TRUE(mgr.critical_workers_ready(now));
+    EXPECT_FALSE(mgr.critical_workers_ready(now + 4 * S));  // Stale P7 report.
+
+    fc.armed                      = true;
+    health.thread_faults[1].state = ThreadHealthState::STALE;
+    health.critical_failure       = true;
+    health.timestamp_ns           = ++now;
+    auto airborne                 = mgr.evaluate(health, fc, now, now, 2, true);
+    EXPECT_TRUE(airborne.active_faults & FAULT_CRITICAL_PROCESS);
+    EXPECT_EQ(airborne.recommended_action, FaultAction::LOITER);
+
+    health.thread_faults[1].state = ThreadHealthState::HEALTHY;
+    health.critical_failure       = false;
+    health.timestamp_ns           = now += 31 * S;
+    airborne                      = mgr.evaluate(health, fc, now, now, 2, true);
+    EXPECT_EQ(airborne.active_faults, FAULT_NONE);
+    EXPECT_EQ(airborne.recommended_action, FaultAction::RTL);
+}
+
 // ═══════════════════════════════════════════════════════════
 // Pose staleness → LOITER
 // ═══════════════════════════════════════════════════════════

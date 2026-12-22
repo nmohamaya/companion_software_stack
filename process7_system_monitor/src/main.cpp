@@ -223,8 +223,6 @@ int main(int argc, char* argv[]) {
 
     // ── Process health monitoring via liveliness tokens ─────
     // Critical processes: if these die, flag critical_failure.
-    static const std::vector<std::string> critical_processes = {"comms", "slam_vio_nav"};
-
     // Shared state for liveliness events (updated from callbacks)
     struct ProcessLiveness {
         std::mutex mutex;
@@ -393,8 +391,9 @@ int main(int argc, char* argv[]) {
             }
             if (!state.alive || thread_fault.state == ThreadHealthState::CRITICAL ||
                 thread_fault.state == ThreadHealthState::STALE) {
-                auto it = std::find(critical_processes.begin(), critical_processes.end(), name);
-                if (it != critical_processes.end()) {
+                const auto& critical_processes = drone::ipc::kFlightCriticalProcesses;
+                if (std::find(critical_processes.begin(), critical_processes.end(), name) !=
+                    critical_processes.end()) {
                     health.critical_failure = true;
                 }
             }

@@ -35,18 +35,21 @@ TEST(ThreadHealthMonitor, ReportsTheCriticalWorkerBeforeAnOptionalWorker) {
     EXPECT_STREQ(fault.thread, "gcs_tx");
 }
 
-TEST(ThreadHealthMonitor, MissingAndOldGenerationReportsBecomeStaleAfterGrace) {
+TEST(ThreadHealthMonitor, StartupHasGraceAndMissingReportsAfterReadinessBecomeStale) {
     using drone::ipc::ThreadHealthState;
     drone::ipc::ThreadHealth report{};
     constexpr uint64_t       started = 25;
     constexpr uint64_t       late    = started + kThreadHealthTimeoutNs + 1;
     EXPECT_EQ(describe_thread_health(report, "perception", started, 30).state,
-              ThreadHealthState::HEALTHY);
+              ThreadHealthState::STARTING);
     EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
               ThreadHealthState::STALE);
 
     drone::util::safe_name_copy(report.process_name, "perception");
+    report.num_threads  = 1;
     report.timestamp_ns = started - 1;
+    EXPECT_EQ(describe_thread_health(report, "perception", started, 30).state,
+              ThreadHealthState::STARTING);
     EXPECT_EQ(describe_thread_health(report, "perception", started, late).state,
               ThreadHealthState::STALE);
     report.timestamp_ns = late;

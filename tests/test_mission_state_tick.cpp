@@ -105,12 +105,13 @@ protected:
     std::unique_ptr<IObstacleAvoider> avoider_ =
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
-    void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick) {
+    void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick,
+                 bool preflight_inputs_ready = true) {
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
 
         tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                  traj_pub, payload_pub, send_fc, 0, diag);
+                  traj_pub, payload_pub, send_fc, 0, diag, preflight_inputs_ready);
     }
 
     void do_tick(const Pose& pose, const FCState& fc_state) { do_tick(pose, fc_state, state_tick); }
@@ -145,6 +146,35 @@ TEST_F(MissionStateTickTest, ColdStartWaitsForFreshDisarmedFCState) {
     EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT);
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
+}
+
+TEST_F(MissionStateTickTest, PreflightRequiresReadyInputsForArmAndTakeoff) {
+    drone::util::ScopedMockClock clock;
+    auto                         preflight_config = config;
+    preflight_config.preflight_armable_stable_s   = 3.0f;
+    MissionStateTick tick(preflight_config);
+    const auto       pose    = make_pose(0, 0, 0);
+    auto             fc      = make_fc(false, 0);
+    auto             advance = [&](int seconds, bool inputs_ready) {
+        clock.mock().advance_s(seconds);
+        fc.timestamp_ns = clock.mock().now_ns();
+        do_tick(pose, fc, tick, inputs_ready);
+    };
+
+    advance(1, true);   // Start the stability window.
+    advance(4, false);  // Worker becomes unready before ARM.
+    advance(1, true);   // Worker recovers. Restart the window.
+    advance(2, true);
+    EXPECT_TRUE(fc_calls.empty());
+    advance(1, true);
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
+
+    fc.armed = true;
+    advance(1, false);
+    EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT);
+    advance(1, true);
+    EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
 }
 
 TEST_F(MissionStateTickTest, ArmedRecoverySkipsBothTakeoffAndPreflightTimeout) {
@@ -354,7 +384,7 @@ protected:
         drone::util::FrameDiagnostics diag(0);
 
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag);
+                        traj_pub, payload_pub, send_fc, 0, diag, true);
     }
 };
 
@@ -472,7 +502,7 @@ TEST(MissionStateTickDebounceConfigTest, ZeroWindowDisablesDebounce) {
     auto                          fc   = make_fc(false, 0);  // armable=true
 
     state_tick.tick(fsm, pose, fc, objects, *planner, nullptr, *avoider, obstacle_layer, traj_pub,
-                    payload_pub, send_fc, 0, diag);
+                    payload_pub, send_fc, 0, diag, true);
 
     ASSERT_EQ(fc_calls.size(), 1u);
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
@@ -686,7 +716,7 @@ protected:
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag);
+                        traj_pub, payload_pub, send_fc, 0, diag, true);
     }
 };
 
@@ -765,7 +795,7 @@ TEST(MissionStateTickTakeoffSettleConfigTest, ZeroObservationsDisablesGate) {
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     state_tick.tick(fsm, make_pose(0, 0, 0), make_fc(true, 0), objects, *planner, nullptr, *avoider,
-                    obstacle_layer, traj_pub, payload_pub, send_fc, 0, diag);
+                    obstacle_layer, traj_pub, payload_pub, send_fc, 0, diag, true);
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF)
         << "With takeoff_settle_observations = 0 the gate must be disabled — takeoff "
            "should fire on the first armed observation (legacy behaviour).";
@@ -1170,13 +1200,13 @@ TEST(MissionStateTickUnstuckTest, ExitsOnTimerExpiry) {
     // may overshoot; extra margin tolerates that without requiring a mock
     // clock.  We only care that the transition fires eventually.
     short_tick.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag);
+                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
     ASSERT_EQ(local_fsm.state(), MissionState::NAVIGATE_UNSTUCK);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     short_tick.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag);
+                    *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
     EXPECT_EQ(local_fsm.state(), MissionState::NAVIGATE);
 }
 
@@ -1222,7 +1252,7 @@ TEST(MissionStateTickUnstuckTest, NavigateTickDetectsStuckAndTransitions) {
     // transition automatically.
     for (int i = 0; i < 8; ++i) {
         tick_obj.tick(local_fsm, pose, fc, DetectedObjectList{}, *local_planner, nullptr,
-                      *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag);
+                      *local_avoider, local_layer, traj_p, pay_p, null_fc, 0, diag, true);
         if (local_fsm.state() == MissionState::NAVIGATE_UNSTUCK) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
@@ -1374,7 +1404,7 @@ protected:
         drone::util::FrameDiagnostics  diag(0);
         auto                           fc = make_fc(true, 5.0f);
         state_tick.tick(fsm, pose, fc, objects, *planner, grid_planner, avoider, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag);
+                        traj_pub, payload_pub, send_fc, 0, diag, true);
     }
 };
 
@@ -1439,7 +1469,7 @@ TEST_F(Issue624YawRefreshTest, YawRefreshSkippedBelowVelocityThreshold) {
     drone::util::FrameDiagnostics  diag(0);
     auto                           fc = make_fc(true, 5.0f);
     state_tick.tick(fsm, pose, fc, objects, *planner, grid_planner, hover_avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag);
+                    traj_pub, payload_pub, send_fc, 0, diag, true);
 
     ASSERT_FALSE(traj_pub.messages().empty());
     const auto& cmd = traj_pub.messages().back();
@@ -1514,7 +1544,7 @@ protected:
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag);
+                        traj_pub, payload_pub, send_fc, 0, diag, true);
     }
 };
 
@@ -1717,10 +1747,10 @@ TEST(MissionStateTickPreflightTimeoutConfigTest, ZeroTimeoutDisablesEscalation) 
     DetectedObjectList            objects{};
     drone::util::FrameDiagnostics diag(0);
     state_tick.tick(fsm, pose, fc_unready, objects, *planner, nullptr, *avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag);
+                    traj_pub, payload_pub, send_fc, 0, diag, true);
     mock_clock.mock().advance_s(3600);
     state_tick.tick(fsm, pose, fc_unready, objects, *planner, nullptr, *avoider, obstacle_layer,
-                    traj_pub, payload_pub, send_fc, 0, diag);
+                    traj_pub, payload_pub, send_fc, 0, diag, true);
 
     EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT)
         << "With preflight_timeout_s=0 the escalation must be disabled — "
