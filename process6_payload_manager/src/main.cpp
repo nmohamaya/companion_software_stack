@@ -108,7 +108,7 @@ int main(int argc, char* argv[]) {
     // ── Main loop (configurable control rate) ───────────────
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(payload_hb.handle());
-        drone::systemd::notify_watchdog();
+        drone::systemd::notify_watchdog(watchdog);
         drone::util::FrameDiagnostics diag(cycle_count);
 
         const auto now = std::chrono::steady_clock::now();

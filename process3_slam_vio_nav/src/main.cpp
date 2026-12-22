@@ -501,7 +501,7 @@ int main(int argc, char* argv[]) {
         drone::systemd::notify_ready();
 
         while (g_running.load(std::memory_order_acquire)) {
-            drone::systemd::notify_watchdog();
+            drone::systemd::notify_watchdog(watchdog);
             health_publisher.publish_snapshot();
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
@@ -641,7 +641,7 @@ int main(int argc, char* argv[]) {
 
     std::optional<PoseHealthSummary> latest_health;
     while (g_running.load(std::memory_order_acquire)) {
-        drone::systemd::notify_watchdog();
+        drone::systemd::notify_watchdog(watchdog);
 
         // ── Forward trajectory targets to VIO backend ────────
         // Poll at ~100 Hz so the simulated VIO tracks waypoint targets promptly.
