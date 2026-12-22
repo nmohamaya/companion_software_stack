@@ -84,14 +84,12 @@ template<typename Handler>
     DispatchResult result;
     result.msg_type = msg_type;
 
-    // Helper: deserialize if payload size matches T exactly and header is consistent
+    // Helper: deserialize compatible payloads whose header size agrees.
     auto try_deserialize = [&](auto* out) -> bool {
         using T = std::remove_pointer_t<decltype(out)>;
         static_assert(std::is_trivially_copyable_v<T>);
-        if (entry.header.wire_header.payload_size != sizeof(T)) return false;
         if (entry.payload.size() != entry.header.wire_header.payload_size) return false;
-        std::copy(entry.payload.begin(), entry.payload.end(), reinterpret_cast<uint8_t*>(out));
-        return true;
+        return deserialize_raw_payload(entry.payload.data(), entry.payload.size(), *out);
     };
 
     if (msg_type == WireMessageType::SLAM_POSE) {

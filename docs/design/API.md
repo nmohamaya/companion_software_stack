@@ -742,7 +742,12 @@ System-wide health report (P7 to all).
 | `total_restarts` | `uint32_t` | Cumulative restart count across all processes |
 | `processes[]` | `ProcessHealthEntry[8]` | Per-process liveness (populated by LivelinessMonitor) |
 | `num_processes` | `uint8_t` | Number of tracked processes |
-| `critical_failure` | `bool` | True if a critical process died |
+| `critical_failure` | `bool` | True when a flight-critical process dies, its critical worker stalls, or its thread health stream goes stale |
+| `thread_faults[]` | `ProcessThreadFault[8]` | Health state and first affected worker, indexed alongside `processes[]`. A stale stream has no worker name. |
+
+Wire v5 appends `thread_faults[]`. v5 readers and replay accept the
+legacy v4 payload and default the added fields to healthy. Upgrade P7
+and its consumers together so they agree on the payload size.
 
 **Topic:** `/system_health` to Zenoh key `drone/monitor/health`
 

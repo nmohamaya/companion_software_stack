@@ -125,6 +125,25 @@ TEST(ReplayDispatch, DispatchesSystemHealth) {
     EXPECT_EQ(handler.health_count, 1);
 }
 
+TEST(ReplayDispatch, DispatchesLegacySystemHealthWithNoWorkerFaults) {
+    TestHandler  handler;
+    SystemHealth health{};
+    health.timestamp_ns                   = 100;
+    auto entry                            = make_entry(WireMessageType::SYSTEM_HEALTH, health);
+    entry.header.wire_header.version      = 4;
+    entry.header.wire_header.payload_size = kLegacySystemHealthSize;
+    entry.payload.resize(kLegacySystemHealthSize);
+    EXPECT_TRUE(dispatch_record(entry, handler).dispatched);
+    EXPECT_EQ(handler.health_count, 1);
+
+    SystemHealth decoded{};
+    decoded.thread_faults[0].state = ThreadHealthState::CRITICAL;
+    ASSERT_TRUE(RawSerializer<SystemHealth>{}.deserialize(entry.payload.data(),
+                                                          entry.payload.size(), decoded));
+    EXPECT_EQ(decoded.timestamp_ns, 100u);
+    EXPECT_EQ(decoded.thread_faults[0].state, ThreadHealthState::HEALTHY);
+}
+
 TEST(ReplayDispatch, DispatchesPayloadStatus) {
     TestHandler   handler;
     PayloadStatus payload{};

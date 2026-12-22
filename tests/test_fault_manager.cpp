@@ -223,6 +223,18 @@ TEST(FaultManagerTest, PerceptionAliveNoFault) {
     EXPECT_FALSE(result.active_faults & FAULT_PERCEPTION_DEAD);
 }
 
+TEST(FaultManagerTest, CriticalPerceptionWorkerStallTriggersWarnWhileProcessIsAlive) {
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    add_process(health, "perception", true);
+    health.thread_faults[0].state = drone::ipc::ThreadHealthState::CRITICAL;
+    const uint64_t now            = 1'000 * S;
+    auto           result         = mgr.evaluate(health, make_fc_ok(), now - 10 * MS, now);
+
+    EXPECT_EQ(result.recommended_action, FaultAction::WARN);
+    EXPECT_TRUE(result.active_faults & FAULT_PERCEPTION_DEAD);
+}
+
 // ═══════════════════════════════════════════════════════════
 // FC link lost → LOITER
 // ═══════════════════════════════════════════════════════════

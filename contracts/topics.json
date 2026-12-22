@@ -1,6 +1,6 @@
 {
   "_comment": "Machine-readable wire-contract manifest. Enforced against the compiled structs by tests/test_contracts_manifest.cpp — see contracts/VERSIONING.md for the change rules and ADR-017 for the design.",
-  "kWireVersion": 4,
+  "kWireVersion": 5,
   "topics": [
     { "topic": "/drone_mission_cam", "struct": "VideoFrame", "sizeof_bytes": 6220832 },
     { "topic": "/drone_stereo_cam", "struct": "StereoFrame", "sizeof_bytes": 614424 },
@@ -16,7 +16,7 @@
     { "topic": "/gcs_commands", "struct": "GCSCommand", "sizeof_bytes": 48 },
     { "topic": "/mission_upload", "struct": "MissionUpload", "sizeof_bytes": 920 },
     { "topic": "/payload_status", "struct": "PayloadStatus", "sizeof_bytes": 24 },
-    { "topic": "/system_health", "struct": "SystemHealth", "sizeof_bytes": 448 },
+    { "topic": "/system_health", "struct": "SystemHealth", "sizeof_bytes": 712 },
     { "topic": "/fault_overrides", "struct": "FaultOverrides", "sizeof_bytes": 64 },
     { "topic": "/radar_detections", "struct": "RadarDetectionList", "sizeof_bytes": 40976 },
     { "topic": "/drone_thread_health_video_capture", "struct": "ThreadHealth", "sizeof_bytes": 816 },
