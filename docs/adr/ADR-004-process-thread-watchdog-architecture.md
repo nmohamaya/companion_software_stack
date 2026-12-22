@@ -441,8 +441,8 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 
 **Current architecture — 7 independent units + 1 target:**
 
-- The process health loop sends `WATCHDOG=1` only if its latest thread scan
-  found no critical stall. A critical stall withholds the ping and reports the
+- The process health loop checks current critical heartbeats independently of
+  the diagnostic scan before sending `WATCHDOG=1`. A critical stall withholds the ping and reports the
   worker name in the unit status. A non-critical stall keeps pings enabled.
 - The planner pings from its own planning loop. A transient stall still uses
   the comms Hold and planner escalation described above. If the planning loop
@@ -492,7 +492,8 @@ The following table documents every thread registered with the heartbeat
 system (Phase 2, #90), its criticality designation, and the rationale.
 A **critical** thread stall causes systemd to restart the process after the
 watchdog timeout. Without an active systemd watchdog, the process exits with
-`SIGABRT` after five additional seconds of continuous critical stall. This
+`SIGABRT` after five additional seconds of continuous critical stall. A
+dedicated recovery loop enforces that deadline independently of diagnostics. This
 gives the planner callback time to diagnose and report a stall while Comms
 enforces its own trajectory deadline. In `--supervised` mode the process
 manager reaps and restarts the failed worker. A **non-critical** stall is

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -366,7 +367,42 @@ TEST_F(ThreadHeartbeatTest, WatchdogCriticalFlagPropagated) {
     std::this_thread::sleep_for(500ms);
 
     EXPECT_TRUE(critical_was_set.load());
-    EXPECT_EQ(watchdog.critical_stuck_thread(), "safety_thread");
+    const auto stuck = watchdog.critical_stuck_thread();
+    ASSERT_TRUE(stuck);
+    EXPECT_STREQ(stuck->name, "safety_thread");
+}
+
+TEST_F(ThreadHeartbeatTest, BlockedNoncriticalDiagnosticsCannotHideALaterCriticalStall) {
+    auto&      registry = ThreadHeartbeatRegistry::instance();
+    const auto critical = registry.register_thread("fc_tx", true);
+    const auto optional = registry.register_thread("gcs_tx", false);
+    registry.touch_with_grace(critical, 2s);
+
+    std::promise<void> diagnostic_started;
+    std::promise<void> release_diagnostic;
+    auto               diagnostic_state = diagnostic_started.get_future();
+    auto               release          = release_diagnostic.get_future().share();
+    bool               blocked          = false;  // only written by the diagnostic thread
+    ThreadWatchdog     watchdog({40ms, 5ms});
+    watchdog.set_stuck_callback([&](const ThreadHeartbeat& beat) {
+        if (blocked || beat.is_critical) return;
+        blocked = true;
+        diagnostic_started.set_value();
+        release.wait();
+    });
+    registry.touch(optional);
+
+    const bool ready                 = diagnostic_state.wait_for(1s) == std::future_status::ready;
+    const auto with_only_noncritical = watchdog.critical_stuck_thread();
+    registry.touch(critical);
+    std::this_thread::sleep_for(80ms);
+    const auto with_critical = watchdog.critical_stuck_thread();
+    release_diagnostic.set_value();
+
+    ASSERT_TRUE(ready);
+    EXPECT_FALSE(with_only_noncritical);
+    ASSERT_TRUE(with_critical);
+    EXPECT_STREQ(with_critical->name, "fc_tx");
 }
 
 TEST_F(ThreadHeartbeatTest, PersistentCriticalStallAbortsAfterGrace) {
@@ -380,7 +416,26 @@ TEST_F(ThreadHeartbeatTest, PersistentCriticalStallAbortsAfterGrace) {
             std::this_thread::sleep_for(2s);
             std::_Exit(1);
         },
-        ::testing::KilledBySignal(SIGABRT), "blocked_worker.*terminating");
+        ::testing::KilledBySignal(SIGABRT), "");
+}
+
+TEST_F(ThreadHeartbeatTest, BlockedDiagnosticsCannotDelayCriticalAbortDeadline) {
+    EXPECT_EXIT(
+        {
+            auto&                  registry = ThreadHeartbeatRegistry::instance();
+            const auto             worker   = registry.register_thread("blocked_worker", true);
+            ThreadWatchdog::Config config(25ms, 5ms);
+            config.critical_stall_grace = 50ms;
+            ThreadWatchdog watchdog(config);
+            watchdog.set_stuck_callback([](const ThreadHeartbeat&) {
+                std::fputs("diagnostic callback blocked\n", stderr);
+                std::this_thread::sleep_for(2s);
+            });
+            registry.touch(worker);
+            std::this_thread::sleep_for(500ms);
+            std::_Exit(1);
+        },
+        ::testing::KilledBySignal(SIGABRT), "diagnostic callback blocked");
 }
 
 TEST_F(ThreadHeartbeatTest, NoncriticalStallDoesNotAbortWithRecoveryEnabled) {

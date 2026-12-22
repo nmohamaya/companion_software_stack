@@ -79,7 +79,7 @@ inline void notify_status(const char* status) {
 inline void notify_watchdog(const util::ThreadWatchdog& watchdog) {
 #ifdef HAVE_SYSTEMD
     if (const auto stuck = watchdog.critical_stuck_thread()) {
-        notify_status(("Critical thread stuck: " + *stuck).c_str());
+        notify_status((std::string("Critical thread stuck: ") + stuck->name).c_str());
         return;
     }
     sd_notify(0, "WATCHDOG=1\nSTATUS=Critical threads healthy");
