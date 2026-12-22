@@ -103,7 +103,7 @@
             "Obstacle avoider: ObstacleAvoider3D",
             "backend: bytetrack",
             "ground_filter_alt_m",
-            "TAKEOFF",
+            "Takeoff detected",
             "NAVIGATE",
             "EXECUTING",
             "Mission complete"

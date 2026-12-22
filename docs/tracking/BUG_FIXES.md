@@ -1975,6 +1975,13 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-22 — Scenario 02 matched a readiness message as takeoff (Issue #844)
+
+The case-insensitive `TAKEOFF` check matched PX4's “Ready for takeoff!”
+message while the vehicle remained landed. Scenario 02 now requires the
+PX4 commander's `Takeoff detected` event, which follows the land detector's
+landed-to-airborne transition while armed.
+
 ### 2026-12-09 — Unusable contact capture produced a clean verdict
 
 Scenario 02 verdict calibration reproduced a pass for nonempty capture files
