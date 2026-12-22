@@ -122,6 +122,7 @@ static void fc_rx_thread(drone::hal::IFCLink& fc, drone::ipc::IPublisher<drone::
 static void fc_tx_thread(drone::hal::IFCLink&                                fc,
                          drone::ipc::ISubscriber<drone::ipc::TrajectoryCmd>& traj_sub,
                          drone::ipc::ISubscriber<drone::ipc::FCCommand>&     cmd_sub,
+                         drone::ipc::IPublisher<drone::ipc::TakeoffResult>&  takeoff_pub,
                          std::chrono::milliseconds                           trajectory_max_age,
                          std::atomic<uint64_t>&                              hold_since_ns) {
     set_thread_params("fc_tx", 0, SCHED_OTHER, 0);
@@ -137,7 +138,9 @@ static void fc_tx_thread(drone::hal::IFCLink&                                fc,
         drone::ipc::TrajectoryCmd trajectory{};
         if (!cmd_sub.receive(command)) command.valid = false;
         if (!traj_sub.receive(trajectory)) trajectory.valid = false;
-        transmitter.tick(command, trajectory);
+        if (const auto takeoff = transmitter.tick(command, trajectory)) {
+            takeoff_pub.publish(*takeoff);
+        }
 
         // Log IPC latency from the thread that owns these receive() calls
         traj_sub.log_latency_if_due();
@@ -275,11 +278,13 @@ int main(int argc, char* argv[]) {
     auto fc_pub          = ctx.bus.advertise<drone::ipc::FCState>(drone::ipc::topics::FC_STATE);
     auto hold_status_pub = ctx.bus.advertise<drone::ipc::TrajectoryHoldStatus>(
         drone::ipc::topics::TRAJECTORY_HOLD_STATUS);
+    auto takeoff_pub =
+        ctx.bus.advertise<drone::ipc::TakeoffResult>(drone::ipc::topics::TAKEOFF_RESULT);
     auto gcs_cmd_pub = ctx.bus.advertise<drone::ipc::GCSCommand>(drone::ipc::topics::GCS_COMMANDS);
     auto mission_upload_pub =
         ctx.bus.advertise<drone::ipc::MissionUpload>(drone::ipc::topics::MISSION_UPLOAD);
     if (!fc_pub->is_ready() || !gcs_cmd_pub->is_ready() || !mission_upload_pub->is_ready() ||
-        !hold_status_pub->is_ready()) {
+        !hold_status_pub->is_ready() || !takeoff_pub->is_ready()) {
         DRONE_LOG_ERROR("Failed to create Comms publishers");
         return 1;
     }
@@ -307,7 +312,7 @@ int main(int argc, char* argv[]) {
     auto        trajectory_max_age = std::chrono::milliseconds(ctx.cfg.get<int>(
         drone::cfg_key::comms::TRAJECTORY_MAX_AGE_MS, drone::comms::kDefaultTrajectoryMaxAgeMs));
     std::thread t2(fc_tx_thread, std::ref(*fc_link), std::ref(*traj_sub), std::ref(*fc_cmd_sub),
-                   trajectory_max_age, std::ref(hold_since_ns));
+                   std::ref(*takeoff_pub), trajectory_max_age, std::ref(hold_since_ns));
     std::thread t3(gcs_rx_thread, std::ref(*gcs_link), std::ref(*gcs_cmd_pub));
     std::thread t4(gcs_tx_thread, std::ref(*gcs_link), std::ref(*pose_sub), std::ref(*mission_sub),
                    std::ref(*fc_sub));

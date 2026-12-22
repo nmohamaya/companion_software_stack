@@ -129,6 +129,7 @@ public:
             {"/fc_commands", "drone/comms/fc_command"},
             {"/fc_state", "drone/comms/fc_state"},
             {"/trajectory_hold_status", "drone/comms/trajectory_hold_status"},
+            {"/takeoff_result", "drone/comms/takeoff_result"},
             {"/gcs_commands", "drone/comms/gcs_command"},
             {"/mission_upload", "drone/mission/upload"},
             {"/payload_status", "drone/payload/status"},

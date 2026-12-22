@@ -486,7 +486,7 @@ Graduated response severity (stored in `MissionStatus::fault_action`).
 
 ### `FaultType` (bitmask enum)
 
-Bitmask of active fault conditions (stored in `MissionStatus::active_faults`). 12 fault conditions total.
+Bitmask of active fault conditions stored in `MissionStatus::active_faults`.
 
 | Bit | Name | Description |
 |-----|------|-------------|
@@ -502,6 +502,11 @@ Bitmask of active fault conditions (stored in `MissionStatus::active_faults`). 1
 | `1 << 9` | `FAULT_BATTERY_RTL` | Battery below RTL threshold |
 | `1 << 10` | `FAULT_VIO_DEGRADED` | VIO quality degraded -- triggers LOITER |
 | `1 << 11` | `FAULT_VIO_LOST` | VIO tracking lost -- triggers RTL |
+| `1 << 12` | `FAULT_STUCK` | Navigation recovery attempts exhausted |
+| `1 << 13` | `FAULT_FC_PREFLIGHT_TIMEOUT` | Preflight deadline expired |
+| `1 << 14` | `FAULT_PLANNER_STALL` | Planner stalled or comms trajectory Hold is active |
+| `1 << 15` | `FAULT_SYSTEM_MONITOR_LOST` | Required monitor reports expired |
+| `1 << 16` | `FAULT_TAKEOFF_UNCONFIRMED` | Takeoff failed to complete and the planner requested Hold |
 
 Bitwise operators (`|`, `&`, `|=`, `==`, `!=`) and `to_uint()` / `fault_flags_string()` helpers are provided for bitmask usage.
 
@@ -555,6 +560,7 @@ Velocity command from planner to flight controller (P4 to P5).
 | 4 | `SET_MODE` |
 | 5 | `RTL` |
 | 6 | `LAND` |
+| 7 | `HOLD` |
 
 ### `FCCommand`
 
@@ -570,6 +576,20 @@ Flight controller command (P4 to P5).
 | `valid` | `bool` | Message validity flag |
 
 **Topic:** `/fc_commands` to Zenoh key `drone/comms/fc_command`
+
+### `TakeoffResult`
+
+P5 reports the result of dispatching TAKEOFF on `/takeoff_result`, mapped
+to `drone/comms/takeoff_result`. P4 matches both the original command's
+monotonic timestamp and sequence ID. `ACCEPTED` means the FC link reported
+success. `SEND_FAILED` means it could not confirm the command.
+`MOTION_BLOCKED` means P5's motion gate withheld the command.
+
+P4 uses fresh, armed FC telemetry to confirm takeoff altitude. A dispatch
+failure or expired confirmation deadline moves P4 into LOITER with
+`FAULT_TAKEOFF_UNCONFIRMED` and requests FC Hold. P5 suspends trajectories
+and retries Hold until the FC accepts it or LAND or RTL takes priority.
+The operator can still issue LAND or RTL during recovery.
 
 ### `FCState`
 
@@ -939,7 +959,7 @@ Config-driven graceful degradation engine. Evaluates system health each loop tic
 | Type | Description |
 |------|-------------|
 | `FaultAction` | Enum: `NONE(0)` < `WARN(1)` < `LOITER(2)` < `RTL(3)` < `EMERGENCY_LAND(4)` |
-| `FaultType` | Bitmask enum: 12 fault conditions (critical process, pose stale, battery low/critical/RTL, thermal warn/critical, perception dead, FC link lost, geofence breach, VIO degraded, VIO lost) |
+| `FaultType` | [Active fault bitmask](#faulttype-bitmask-enum) |
 | `FaultState` | Return type: `recommended_action`, `active_faults` bitmask, `reason` string |
 | `FaultConfig` | Thresholds: `pose_stale_timeout_ns`, `battery_warn_percent`, `battery_crit_percent`, `fc_link_lost_timeout_ns`, `loiter_escalation_timeout_ns` |
 

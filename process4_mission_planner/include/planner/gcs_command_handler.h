@@ -26,8 +26,8 @@
 
 namespace drone::planner {
 
-/// Callback type for FC command sending.
-using FCSendFn = std::function<void(drone::ipc::FCCommandType, float)>;
+/// Publish an FC command and return its identity for matching an outcome.
+using FCSendFn = std::function<drone::ipc::FCCommand(drone::ipc::FCCommandType, float)>;
 
 /// Shared mutable state between GCSCommandHandler, FaultResponseExecutor,
 /// and MissionStateTick.  Owned by MissionStateTick, passed by reference.
@@ -42,6 +42,7 @@ struct SharedFlightState {
     // back to NAVIGATE or IDLE.  OR'd into active_faults by main.cpp.
     bool                                     stuck_fault_active{false};
     bool                                     trajectory_hold_active{false};
+    bool                                     takeoff_unconfirmed{false};
     std::optional<drone::ipc::TrajectoryCmd> loiter_hold;
 
     void observe_trajectory_hold(const drone::ipc::TrajectoryHoldStatus& status, uint64_t now_ns,
@@ -132,7 +133,8 @@ public:
             case drone::ipc::GCSCommandType::MISSION_START:
                 DRONE_LOG_INFO("[Planner] GCS command: MISSION_START corr={:#x}",
                                gcs_cmd.correlation_id);
-                if (fsm.state() == MissionState::LOITER && !flight_state.trajectory_hold_active) {
+                if (fsm.state() == MissionState::LOITER && !flight_state.trajectory_hold_active &&
+                    !flight_state.takeoff_unconfirmed) {
                     fsm.on_navigate();
                 }
                 break;
@@ -148,8 +150,9 @@ public:
                 break;
 
             case drone::ipc::GCSCommandType::MISSION_UPLOAD: {
-                if (flight_state.trajectory_hold_active) {
-                    DRONE_LOG_WARN("[Planner] MISSION_UPLOAD rejected — FC Hold active corr={:#x}",
+                if (flight_state.trajectory_hold_active || flight_state.takeoff_unconfirmed) {
+                    DRONE_LOG_WARN("[Planner] MISSION_UPLOAD rejected — FC Hold requested or "
+                                   "active corr={:#x}",
                                    gcs_cmd.correlation_id);
                     ++state_rejected_count_;
                     break;

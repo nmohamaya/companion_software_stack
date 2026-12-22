@@ -39,6 +39,17 @@ struct FCCallRecord {
     float         param;
 };
 
+FCCommand record_fc_call(std::vector<FCCallRecord>& calls, FCCommandType cmd, float param) {
+    calls.push_back({cmd, param});
+    FCCommand command{};
+    command.command      = cmd;
+    command.param1       = param;
+    command.timestamp_ns = drone::util::get_clock().now_ns();
+    command.sequence_id  = calls.size();
+    command.valid        = true;
+    return command;
+}
+
 Pose make_pose(float x, float y, float z) {
     Pose p{};
     p.translation[0] = x;
@@ -94,7 +105,7 @@ protected:
     std::vector<FCCallRecord>     fc_calls;
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
 
     void SetUp() override {
@@ -465,7 +476,7 @@ protected:
     std::vector<FCCallRecord>     fc_calls;
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
 
     void SetUp() override {
@@ -592,7 +603,7 @@ TEST(MissionStateTickDebounceConfigTest, ZeroWindowDisablesDebounce) {
     MockPublisher<PayloadCommand> payload_pub;
     std::vector<FCCallRecord>     fc_calls;
     FCSendFn                      send_fc = [&](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
     auto planner = create_path_planner("dstar_lite").value();
     auto avoider = create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
@@ -810,7 +821,7 @@ protected:
     std::vector<FCCallRecord>     fc_calls;
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
 
     void SetUp() override {
@@ -923,7 +934,7 @@ TEST(MissionStateTickTakeoffSettleConfigTest, ZeroObservationsDisablesGate) {
     StaticObstacleLayer           obstacle_layer;
     std::vector<FCCallRecord>     fc_calls;
     FCSendFn                      send_fc = [&](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
     auto planner = create_path_planner("dstar_lite").value();
     auto avoider = create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
@@ -1069,6 +1080,116 @@ TEST_F(MissionStateTickTakeoffSettleTest, SettleGateNeverSettlesHoldsPreflight) 
 // ═══════════════════════════════════════════════════════════
 // TAKEOFF: transition to NAVIGATE at 90% altitude
 // ═══════════════════════════════════════════════════════════
+class MissionStateTickTakeoffResultTest : public MissionStateTickTest {
+protected:
+    drone::util::ScopedMockClock clock{1'000'000'000};
+    MissionStateTick             tick{config};
+    const Pose                   pose = make_pose(0, 0, 0);
+
+    void update(FCState state) {
+        state.timestamp_ns = clock.mock().now_ns();
+        do_tick(pose, state, tick);
+    }
+
+    TakeoffResult request_takeoff() {
+        update(make_fc(true, 0));
+        EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+        EXPECT_EQ(fc_calls.size(), 1u);
+        return {clock.mock().now_ns(), 1, TakeoffOutcome::UNKNOWN};
+    }
+
+    void expect_hold() {
+        EXPECT_EQ(fsm.state(), MissionState::LOITER);
+        EXPECT_TRUE(tick.flight_state().takeoff_unconfirmed);
+        ASSERT_EQ(fc_calls.size(), 2u);
+        EXPECT_EQ(fc_calls[0].cmd, FCCommandType::TAKEOFF);
+        EXPECT_EQ(fc_calls[1].cmd, FCCommandType::HOLD);
+        EXPECT_TRUE(traj_pub.messages().empty());
+    }
+};
+
+TEST_F(MissionStateTickTakeoffResultTest, FailedSendRequestsHoldEvenWithAirborneTelemetry) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::SEND_FAILED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 2.0f));
+    expect_hold();
+
+    clock.mock().advance_ms(100);
+    update({});
+    EXPECT_EQ(fc_calls.size(), 2u);
+    clock.mock().advance_s(1);
+    update({});
+    ASSERT_EQ(fc_calls.size(), 3u);
+    EXPECT_EQ(fc_calls.back().cmd, FCCommandType::HOLD);
+
+    fsm.on_land();
+    clock.mock().advance_s(1);
+    update(make_fc(true, 2.0f));
+    EXPECT_EQ(fsm.state(), MissionState::LAND);
+    EXPECT_EQ(fc_calls.size(), 3u);
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, CachedResultsCannotExtendTheWaitWithUnknownTelemetry) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    ++result.command_sequence_id;
+    tick.observe_takeoff_result(result);
+    --result.command_sequence_id;
+    --result.command_timestamp_ns;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(7900);
+    update({});
+    EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+    clock.mock().advance_ms(100);
+    update({});
+    expect_hold();
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, AcceptedCommandStillRequiresFreshAltitudeBeforeDeadline) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_s(8);
+    update(make_fc(true, 0));
+    EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+
+    auto cached         = make_fc(true, 9.5f);
+    cached.timestamp_ns = clock.mock().now_ns();
+    clock.mock().advance_s(52);
+    do_tick(pose, cached, tick);
+    expect_hold();
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, ObservedTakeoffCompletesWithATimelyFreshAltitude) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_ms(100);
+    update(make_fc(true, 9.5f));
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+    EXPECT_FALSE(tick.flight_state().takeoff_unconfirmed);
+    EXPECT_EQ(fc_calls.size(), 1u);
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, FirstTargetAltitudeOnTheDeadlineRequestsHold) {
+    auto result    = request_takeoff();
+    result.outcome = TakeoffOutcome::ACCEPTED;
+    tick.observe_takeoff_result(result);
+    clock.mock().advance_s(60);
+    update(make_fc(true, 9.5f));
+    expect_hold();
+}
+
+TEST_F(MissionStateTickTakeoffResultTest, ExistingLoiterResponseCancelsUnconfirmedTakeoff) {
+    request_takeoff();
+    fsm.on_loiter();
+    clock.mock().advance_ms(100);
+    update({});
+    expect_hold();
+}
+
 TEST_F(MissionStateTickTest, TakeoffTransitionsAtTargetAlt) {
     // First get to TAKEOFF
     fsm.on_takeoff();
@@ -1331,6 +1452,7 @@ TEST(MissionStateTickUnstuckTest, ExitsOnTimerExpiry) {
     MockPublisher<TrajectoryCmd>  traj_p;
     MockPublisher<PayloadCommand> pay_p;
     auto                          null_fc = [](FCCommandType, float) {
+        return FCCommand{};
     };
     drone::util::FrameDiagnostics diag(0);
 
@@ -1381,6 +1503,7 @@ TEST(MissionStateTickUnstuckTest, NavigateTickDetectsStuckAndTransitions) {
     MockPublisher<TrajectoryCmd>  traj_p;
     MockPublisher<PayloadCommand> pay_p;
     auto                          null_fc = [](FCCommandType, float) {
+        return FCCommand{};
     };
     drone::util::FrameDiagnostics diag(0);
 
@@ -1525,7 +1648,7 @@ protected:
     drone::planner::MissionFSM                fsm;
     std::vector<FCCallRecord>                 fc_calls;
     drone::planner::FCSendFn send_fc = [this](drone::ipc::FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
 
     void SetUp() override {
@@ -1667,7 +1790,7 @@ protected:
     std::vector<FCCallRecord>     fc_calls;
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
 
     void SetUp() override {
@@ -1875,7 +1998,7 @@ TEST(MissionStateTickPreflightTimeoutConfigTest, ZeroTimeoutDisablesEscalation) 
     StaticObstacleLayer           obstacle_layer;
     std::vector<FCCallRecord>     fc_calls;
     FCSendFn                      send_fc = [&](FCCommandType cmd, float p) {
-        fc_calls.push_back({cmd, p});
+        return record_fc_call(fc_calls, cmd, p);
     };
     auto planner = create_path_planner("dstar_lite").value();
     auto avoider = create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();

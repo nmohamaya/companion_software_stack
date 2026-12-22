@@ -408,6 +408,7 @@ inline constexpr const char* TAKEOFF_SETTLE_OBSERVATIONS =
     "mission_planner.takeoff_settle_observations";
 inline constexpr const char* TAKEOFF_MAX_TILT_DEG     = "mission_planner.takeoff_max_tilt_deg";
 inline constexpr const char* TAKEOFF_MAX_VELOCITY_MPS = "mission_planner.takeoff_max_velocity_mps";
+inline constexpr const char* TAKEOFF_TIMEOUT_S        = "mission_planner.takeoff_timeout_s";
 
 // Issue #718 — PREFLIGHT timeout escalation.  When either Layer 1
 // (`armable` never stably true) or Layer 4 (post-ARM attitude/velocity

@@ -326,6 +326,7 @@ enum class FaultType : uint32_t {
     /// blocked planner thread.
     FAULT_PLANNER_STALL       = 1 << 14,
     FAULT_SYSTEM_MONITOR_LOST = 1 << 15,
+    FAULT_TAKEOFF_UNCONFIRMED = 1 << 16,
 };
 
 /// Bitwise operators for FaultType bitmask usage with uint32_t.
@@ -378,6 +379,7 @@ inline std::string fault_flags_string(uint32_t flags) {
          "FAULT_FC_PREFLIGHT_TIMEOUT"},
         {static_cast<uint32_t>(FaultType::FAULT_PLANNER_STALL), "FAULT_PLANNER_STALL"},
         {static_cast<uint32_t>(FaultType::FAULT_SYSTEM_MONITOR_LOST), "FAULT_SYSTEM_MONITOR_LOST"},
+        {static_cast<uint32_t>(FaultType::FAULT_TAKEOFF_UNCONFIRMED), "FAULT_TAKEOFF_UNCONFIRMED"},
     };
     uint32_t known = 0;
     for (const auto& f : kFlags) {
@@ -471,7 +473,8 @@ enum class FCCommandType : uint8_t {
     TAKEOFF  = 3,
     SET_MODE = 4,
     RTL      = 5,
-    LAND     = 6
+    LAND     = 6,
+    HOLD     = 7,
 };
 
 struct FCCommand {
@@ -483,10 +486,26 @@ struct FCCommand {
     bool          valid;
 
     [[nodiscard]] bool validate() const {
-        return static_cast<uint8_t>(command) <= static_cast<uint8_t>(FCCommandType::LAND) &&
+        return static_cast<uint8_t>(command) <= static_cast<uint8_t>(FCCommandType::HOLD) &&
                std::isfinite(param1);
     }
 };
+
+enum class TakeoffOutcome : uint8_t { UNKNOWN, ACCEPTED, SEND_FAILED, MOTION_BLOCKED };
+
+/// Outcome from P5 for one TAKEOFF command. Acceptance is not evidence of liftoff.
+struct TakeoffResult {
+    uint64_t       command_timestamp_ns{0};
+    uint64_t       command_sequence_id{0};
+    TakeoffOutcome outcome{TakeoffOutcome::UNKNOWN};
+
+    [[nodiscard]] bool validate() const {
+        return command_timestamp_ns != 0 && command_sequence_id != 0 &&
+               outcome >= TakeoffOutcome::ACCEPTED && outcome <= TakeoffOutcome::MOTION_BLOCKED;
+    }
+};
+static_assert(sizeof(TakeoffResult) == 24 && std::is_trivially_copyable_v<TakeoffResult> &&
+              std::is_standard_layout_v<TakeoffResult>);
 
 // ═══════════════════════════════════════════════════════════
 // FC State (Process 5 → Process 4)
@@ -836,6 +855,7 @@ constexpr const char* FAULT_OVERRIDES   = "/fault_overrides";
 constexpr const char* RADAR_DETECTIONS  = "/radar_detections";
 
 constexpr const char* TRAJECTORY_HOLD_STATUS = "/trajectory_hold_status";
+constexpr const char* TAKEOFF_RESULT         = "/takeoff_result";
 
 // ── Per-process thread health channels ──────────────────
 constexpr const char* THREAD_HEALTH_VIDEO_CAPTURE   = "/drone_thread_health_video_capture";

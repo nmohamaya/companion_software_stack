@@ -513,6 +513,20 @@ TEST(ZenohMigration, FCCommand_RoundTrip) {
     EXPECT_TRUE(received.valid);
 }
 
+TEST(ZenohMigration, TakeoffResultRoundTrip) {
+    ZenohMessageBus bus;
+    auto            pub = bus.advertise<TakeoffResult>(topics::TAKEOFF_RESULT);
+    auto            sub = bus.subscribe<TakeoffResult>(topics::TAKEOFF_RESULT, 50, 200, false);
+    EXPECT_EQ(pub->topic_name(), "drone/comms/takeoff_result");
+    const TakeoffResult sent{300, 42, TakeoffOutcome::SEND_FAILED};
+    TakeoffResult       received{};
+    ASSERT_TRUE(publish_until_received_iface(*pub, sent, *sub, received));
+    EXPECT_TRUE(received.validate());
+    EXPECT_EQ(received.command_timestamp_ns, sent.command_timestamp_ns);
+    EXPECT_EQ(received.command_sequence_id, sent.command_sequence_id);
+    EXPECT_EQ(received.outcome, sent.outcome);
+}
+
 // --- Channel 4: MissionStatus (P4 → P5, P7) --------------
 
 TEST(ZenohMigration, MissionStatus_RoundTrip) {

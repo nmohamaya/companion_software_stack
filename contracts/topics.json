@@ -13,6 +13,7 @@
     { "topic": "/fc_commands", "struct": "FCCommand", "sizeof_bytes": 40 },
     { "topic": "/fc_state", "struct": "FCState", "sizeof_bytes": 64 },
     { "topic": "/trajectory_hold_status", "struct": "TrajectoryHoldStatus", "sizeof_bytes": 16 },
+    { "topic": "/takeoff_result", "struct": "TakeoffResult", "sizeof_bytes": 24 },
     { "topic": "/gcs_commands", "struct": "GCSCommand", "sizeof_bytes": 48 },
     { "topic": "/mission_upload", "struct": "MissionUpload", "sizeof_bytes": 920 },
     { "topic": "/payload_status", "struct": "PayloadStatus", "sizeof_bytes": 24 },

@@ -132,6 +132,7 @@ codebase.
 |-----|------|---------|-------|-------------|
 | `mission_planner.update_rate_hz` | `int` | `10` | 1–50 | FSM + planner update loop rate |
 | `mission_planner.takeoff_altitude_m` | `float` | `5.0` | 1.0–120.0 | Commanded takeoff altitude above home (m) |
+| `mission_planner.takeoff_timeout_s` | `int` | `60` | 10–300 | Time from TAKEOFF dispatch to altitude and home-pose confirmation. A missing comms result with no confirmed altitude requests Hold after 8 s. |
 | `mission_planner.acceptance_radius_m` | `float` | `1.0` | 0.1–20.0 | Waypoint arrival acceptance sphere radius (m) |
 | `mission_planner.cruise_speed_mps` | `float` | `2.0` | 0.1–15.0 | Default cruise speed (m/s) |
 | `mission_planner.rtl_acceptance_radius_m` | `float` | `1.5` | 0.1–20.0 | RTL home acceptance radius (m) |

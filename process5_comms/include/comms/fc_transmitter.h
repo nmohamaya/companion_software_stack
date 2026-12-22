@@ -21,18 +21,17 @@ public:
                   std::atomic<uint64_t>& hold_since_ns)
         : fc_(fc), heartbeat_(trajectory_max_age), hold_since_ns_(hold_since_ns) {}
 
-    void tick(const ipc::FCCommand& command, const ipc::TrajectoryCmd& trajectory) {
-        auto now = util::get_clock().now_ns();
+    std::optional<ipc::TakeoffResult> tick(const ipc::FCCommand&     command,
+                                           const ipc::TrajectoryCmd& trajectory) {
+        std::optional<ipc::TakeoffResult> takeoff;
+        auto                              now = util::get_clock().now_ns();
         if (accepts_command(command, now)) {
-            handle_command(command, now);
-            now = util::get_clock().now_ns();
+            takeoff = handle_command(command, now);
+            now     = util::get_clock().now_ns();
         }
-        if (pending_mode_ && now >= next_mode_attempt_ns_) {
-            if (fc_.send_mode(*pending_mode_)) {
-                pending_mode_.reset();
-            } else {
-                log_mode_failure();
-            }
+        if (safety_mode_ && !mode_accepted_ && now >= next_mode_attempt_ns_) {
+            mode_accepted_ = fc_.send_mode(*safety_mode_);
+            if (!mode_accepted_) log_mode_failure();
             now                   = util::get_clock().now_ns();
             next_mode_attempt_ns_ = now + kModeRetryNs;
         }
@@ -56,6 +55,7 @@ public:
                 break;
             case HeartbeatAction::RequestHold: request_hold(now); break;
         }
+        return takeoff;
     }
 
 private:
@@ -77,12 +77,13 @@ private:
                (command.timestamp_ns == last_command_ns_ && command.sequence_id > last_sequence_);
     }
 
-    void handle_command(const ipc::FCCommand& command, uint64_t now) {
+    std::optional<ipc::TakeoffResult> handle_command(const ipc::FCCommand& command, uint64_t now) {
         last_command_ns_ = command.timestamp_ns;
         last_sequence_   = command.sequence_id;
-        util::ScopedCorrelation guard(command.correlation_id);
-        const bool              permit_motion = heartbeat_.permits_motion(now);
-        bool                    sent          = true;
+        util::ScopedCorrelation           guard(command.correlation_id);
+        const bool                        permit_motion = heartbeat_.permits_motion(now);
+        bool                              sent          = true;
+        std::optional<ipc::TakeoffResult> takeoff;
 
         switch (command.command) {
             case ipc::FCCommandType::ARM: {
@@ -91,7 +92,7 @@ private:
                 sent                 = (permit_motion || !was_armed) && fc_.send_arm(true);
                 if (sent && !was_armed) {
                     heartbeat_.armed(command.timestamp_ns);
-                    pending_mode_.reset();
+                    safety_mode_.reset();
                     hold_since_ns_.store(0, std::memory_order_release);
                 }
                 break;
@@ -101,14 +102,18 @@ private:
                 sent = fc_.send_arm(false);
                 if (sent) {
                     heartbeat_.suspend();
-                    pending_mode_.reset();
+                    safety_mode_.reset();
                     hold_since_ns_.store(0, std::memory_order_release);
                 }
                 break;
             case ipc::FCCommandType::TAKEOFF:
                 DRONE_LOG_INFO("[Comms] FC cmd: TAKEOFF to {:.1f}m corr={:#x}", command.param1,
                                command.correlation_id);
-                sent = permit_motion && fc_.send_takeoff(command.param1);
+                sent    = permit_motion && fc_.send_takeoff(command.param1);
+                takeoff = ipc::TakeoffResult{command.timestamp_ns, command.sequence_id,
+                                             !permit_motion ? ipc::TakeoffOutcome::MOTION_BLOCKED
+                                             : sent         ? ipc::TakeoffOutcome::ACCEPTED
+                                                            : ipc::TakeoffOutcome::SEND_FAILED};
                 break;
             case ipc::FCCommandType::SET_MODE:
                 sent = set_mode(command.param1, permit_motion);
@@ -121,6 +126,11 @@ private:
                 DRONE_LOG_INFO("[Comms] FC cmd: LAND corr={:#x}", command.correlation_id);
                 queue_safety_mode(kLandMode);
                 break;
+            case ipc::FCCommandType::HOLD:
+                // Repeated recovery Hold requests leave a queued or accepted
+                // LAND/RTL in control and never restart an active Hold retry.
+                if (!safety_mode_) queue_safety_mode(kHoldMode);
+                break;
             case ipc::FCCommandType::NONE: break;
         }
 
@@ -128,6 +138,7 @@ private:
             DRONE_LOG_WARN("[Comms] FC command send FAILED: cmd={} seq={}",
                            static_cast<int>(command.command), command.sequence_id);
         }
+        return takeoff;
     }
 
     bool set_mode(float requested_mode, bool permit_motion) {
@@ -141,15 +152,17 @@ private:
             queue_safety_mode(mode);
             return true;
         }
-        return !pending_mode_ && (mode != kGuidedMode || permit_motion) && fc_.send_mode(mode);
+        return (!safety_mode_ || mode_accepted_) && (mode != kGuidedMode || permit_motion) &&
+               fc_.send_mode(mode);
     }
 
     void queue_safety_mode(uint8_t mode) {
         // The mode request owns the output even if the FC rejects it.
         heartbeat_.suspend();
         last_trajectory_ = {};
-        if (pending_mode_ != mode) {
-            pending_mode_         = mode;
+        if (safety_mode_ != mode || mode_accepted_) {
+            safety_mode_          = mode;
+            mode_accepted_        = false;
             next_mode_attempt_ns_ = 0;
             mode_failures_        = 0;
         }
@@ -159,7 +172,7 @@ private:
         ++mode_failures_;
         if (mode_failures_ == 1 || mode_failures_ % 100 == 0) {
             DRONE_LOG_WARN("[Comms] FC safety mode {} rejected (attempt {}); will retry",
-                           *pending_mode_, mode_failures_);
+                           *safety_mode_, mode_failures_);
         }
     }
 
@@ -198,7 +211,8 @@ private:
     TrajectoryHeartbeat    heartbeat_;
     std::atomic<uint64_t>& hold_since_ns_;
     ipc::TrajectoryCmd     last_trajectory_{};
-    std::optional<uint8_t> pending_mode_;
+    std::optional<uint8_t> safety_mode_;
+    bool                   mode_accepted_        = false;
     uint64_t               last_command_ns_      = 0;
     uint64_t               last_sequence_        = 0;
     uint64_t               next_mode_attempt_ns_ = 0;
