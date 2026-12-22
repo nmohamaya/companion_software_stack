@@ -498,6 +498,7 @@ struct TakeoffResult {
     uint64_t       command_timestamp_ns{0};
     uint64_t       command_sequence_id{0};
     TakeoffOutcome outcome{TakeoffOutcome::UNKNOWN};
+    uint8_t        reserved[7]{};
 
     [[nodiscard]] bool validate() const {
         return command_timestamp_ns != 0 && command_sequence_id != 0 &&
