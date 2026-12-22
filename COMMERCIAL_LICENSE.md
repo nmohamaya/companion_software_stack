@@ -36,7 +36,7 @@ The [agent pipeline](PIPELINE_LICENSE.md) is separate. Its educational viewing p
 
 ### Contact
 
-For commercial licensing inquiries, please contact:
+For commercial licensing and permission requests, email Naveen Mohanan at [naveen.mohanan@hotmail.com](mailto:naveen.mohanan@hotmail.com).
 
 - **LinkedIn:** [Naveen Mohanan](https://www.linkedin.com/in/naveen-mohanan)
 - **GitHub:** [@nmohamaya](https://github.com/nmohamaya)

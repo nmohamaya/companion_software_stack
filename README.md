@@ -664,7 +664,7 @@ All dependencies are standard Ubuntu packages — no custom builds required for 
 ### License
 
 - **Drone stack:** The [Academic Research and Teaching License](LICENSE) permits eligible students, educators and researchers to build, modify and run the stack in private academic projects. Cite the version you used. Publish results and independent code, not copies of the stack or its binaries.
-- **Other uses:** [Contact the author](COMMERCIAL_LICENSE.md) before integrating this version into a product or unrelated project, using it in a company, or redistributing it.
+- **Licensing and permissions:** Email Naveen Mohanan at [naveen.mohanan@hotmail.com](mailto:naveen.mohanan@hotmail.com) with questions or to request [separate written permission](COMMERCIAL_LICENSE.md) for company use, product integration, redistribution or other uses outside the academic grant.
 - **Agent pipeline:** The [proprietary terms](PIPELINE_LICENSE.md) permit educational reading and citation, not running or adapting the pipeline without a separate agreement.
 - **Earlier versions and dependencies:** Existing grants are unaffected. Check the terms supplied with the revision you use. Libraries and optional models have [their own terms](ACKNOWLEDGMENTS.md).
 

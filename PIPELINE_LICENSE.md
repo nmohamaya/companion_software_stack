@@ -38,7 +38,7 @@ To obtain a commercial license, see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.m
 
 ## Contact
 
-For commercial licensing inquiries:
+For agent pipeline licensing and permission requests, email Naveen Mohanan at [naveen.mohanan@hotmail.com](mailto:naveen.mohanan@hotmail.com).
 
 - **LinkedIn:** [Naveen Mohanan](https://www.linkedin.com/in/naveen-mohanan)
 - **GitHub:** [@nmohamaya](https://github.com/nmohamaya)
