@@ -13,12 +13,14 @@
 #include "planner/mission_fsm.h"
 #include "util/correlation.h"
 #include "util/diagnostic.h"
+#include "util/iclock.h"
 #include "util/ilogger.h"
 
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,7 +40,34 @@ struct SharedFlightState {
     // /drone_mission_status active_faults bitmask so the operator's GCS
     // and P7 health monitor register the stall).  Cleared on transition
     // back to NAVIGATE or IDLE.  OR'd into active_faults by main.cpp.
-    bool stuck_fault_active{false};
+    bool                                     stuck_fault_active{false};
+    bool                                     trajectory_hold_active{false};
+    std::optional<drone::ipc::TrajectoryCmd> loiter_hold;
+
+    void observe_trajectory_hold(const drone::ipc::TrajectoryHoldStatus& status, uint64_t now_ns,
+                                 bool armed) {
+        if (armed && status.active_at(now_ns)) trajectory_hold_active = true;
+    }
+
+    void publish_loiter_hold(drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& publisher,
+                             const drone::ipc::Pose& pose, uint64_t correlation_id) {
+        if (!loiter_hold) {
+            if (pose.timestamp_ns == 0 || !pose.validate()) return;
+            drone::ipc::TrajectoryCmd hold{};
+            hold.valid      = true;
+            hold.target_x   = static_cast<float>(pose.translation[0]);
+            hold.target_y   = static_cast<float>(pose.translation[1]);
+            hold.target_z   = static_cast<float>(pose.translation[2]);
+            const auto& q   = pose.quaternion;
+            hold.target_yaw = static_cast<float>(std::atan2(
+                2.0 * (q[0] * q[3] + q[1] * q[2]), 1.0 - 2.0 * (q[2] * q[2] + q[3] * q[3])));
+            if (!hold.validate()) return;
+            loiter_hold = hold;
+        }
+        loiter_hold->timestamp_ns   = drone::util::get_clock().now_ns();
+        loiter_hold->correlation_id = correlation_id;
+        publisher.publish(*loiter_hold);
+    }
 };
 
 /// Handles GCS commands received via IPC: RTL, LAND, MISSION_PAUSE/START/ABORT/UPLOAD.
@@ -63,7 +92,8 @@ public:
                  drone::ipc::ISubscriber<drone::ipc::MissionUpload>& upload_sub, MissionFSM& fsm,
                  const FCSendFn&                                    send_fc,
                  drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub,
-                 SharedFlightState& flight_state, drone::util::FrameDiagnostics& diag) {
+                 SharedFlightState& flight_state, const drone::ipc::Pose& pose,
+                 drone::util::FrameDiagnostics& diag) {
         drone::ipc::GCSCommand gcs_cmd{};
         if (!gcs_sub.is_connected() || !gcs_sub.receive(gcs_cmd) || !gcs_cmd.valid ||
             gcs_cmd.timestamp_ns <= last_gcs_timestamp_)
@@ -94,14 +124,15 @@ public:
             case drone::ipc::GCSCommandType::MISSION_PAUSE:
                 DRONE_LOG_INFO("[Planner] GCS command: MISSION_PAUSE corr={:#x}",
                                gcs_cmd.correlation_id);
-                publish_stop_trajectory(traj_pub, gcs_cmd.correlation_id);
+                if (fsm.state() != MissionState::LOITER) flight_state.loiter_hold.reset();
+                flight_state.publish_loiter_hold(traj_pub, pose, gcs_cmd.correlation_id);
                 fsm.on_loiter();
                 break;
 
             case drone::ipc::GCSCommandType::MISSION_START:
                 DRONE_LOG_INFO("[Planner] GCS command: MISSION_START corr={:#x}",
                                gcs_cmd.correlation_id);
-                if (fsm.state() == MissionState::LOITER) {
+                if (fsm.state() == MissionState::LOITER && !flight_state.trajectory_hold_active) {
                     fsm.on_navigate();
                 }
                 break;
@@ -117,6 +148,12 @@ public:
                 break;
 
             case drone::ipc::GCSCommandType::MISSION_UPLOAD: {
+                if (flight_state.trajectory_hold_active) {
+                    DRONE_LOG_WARN("[Planner] MISSION_UPLOAD rejected — FC Hold active corr={:#x}",
+                                   gcs_cmd.correlation_id);
+                    ++state_rejected_count_;
+                    break;
+                }
                 process_mission_upload(upload_sub, fsm, gcs_cmd.correlation_id, diag);
                 break;
             }

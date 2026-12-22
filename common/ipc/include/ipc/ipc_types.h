@@ -476,7 +476,7 @@ struct FCCommand {
     uint64_t      correlation_id;  // cross-process trace ID (0 = none)
     FCCommandType command;
     float         param1;       // TAKEOFF: altitude_m; SET_MODE: mode_id
-    uint64_t      sequence_id;  // monotonic, for dedup
+    uint64_t      sequence_id;  // per-publisher tie breaker for equal timestamps
     bool          valid;
 
     [[nodiscard]] bool validate() const {
@@ -538,6 +538,19 @@ static_assert(std::is_trivially_copyable_v<FCState>,
               "FCState must be trivially copyable for Zenoh raw wire format");
 static_assert(std::is_standard_layout_v<FCState>,
               "FCState must be standard-layout for cross-compiler offset stability");
+
+/// Published independently of FC link calls. Zero hold_since_ns means inactive.
+struct TrajectoryHoldStatus {
+    uint64_t timestamp_ns{0};
+    uint64_t hold_since_ns{0};
+
+    [[nodiscard]] bool active_at(uint64_t now_ns) const {
+        return hold_since_ns != 0 && hold_since_ns <= timestamp_ns && timestamp_ns <= now_ns &&
+               now_ns - timestamp_ns <= 2'000'000'000;
+    }
+};
+static_assert(sizeof(TrajectoryHoldStatus) == 16 &&
+              std::is_trivially_copyable_v<TrajectoryHoldStatus>);
 
 // ═══════════════════════════════════════════════════════════
 // GCS Commands (Process 5 → Process 4)
@@ -803,6 +816,8 @@ constexpr const char* PAYLOAD_STATUS    = "/payload_status";
 constexpr const char* SYSTEM_HEALTH     = "/system_health";
 constexpr const char* FAULT_OVERRIDES   = "/fault_overrides";
 constexpr const char* RADAR_DETECTIONS  = "/radar_detections";
+
+constexpr const char* TRAJECTORY_HOLD_STATUS = "/trajectory_hold_status";
 
 // ── Per-process thread health channels ──────────────────
 constexpr const char* THREAD_HEALTH_VIDEO_CAPTURE   = "/drone_thread_health_video_capture";

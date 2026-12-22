@@ -1,156 +1,240 @@
-// tests/test_comms_heartbeat.cpp
-//
-// PR #651 P1 review fix: regression tests for the SimpleFlight 60 ms
-// api_goal_timeout heartbeat decision rule.  The original PR shipped
-// the heartbeat without any test coverage — disabling it would not
-// have broken any test.
-//
-// PR #684 Copilot review: signature now takes TWO durations
-// (since_last_send for the heartbeat-period gate, since_last_new_traj
-// for the stale-bound).  Tests pin both gates and the boundary
-// conditions, plus a dedicated "P4 silent forever — heartbeat never
-// resets the stale-bound" test that the previous single-staleness API
-// failed silently.
-//
-// Pinned contract:
-//   1. No cached trajectory  → No-op
-//   2. RTL/LAND blocks       → No-op
-//   3. Fresh send this tick  → No-op (don't double-send)
-//   4. Within heartbeat period → No-op
-//   5. Past heartbeat period, within stale bound → Send
-//   6. Past stale bound       → SuppressStale (don't fly drone into terrain)
-//   7. Boundary at exactly heartbeat_period → Send (>= per the rule)
-//   8. Boundary at exactly max_stale → Send (> per the rule, not >=)
-//   9. P4 silent for 6 s while heartbeat fires every 40 ms → SuppressStale
-//      (was the actual bug in the pre-Copilot-fix design)
+#include "comms/fc_transmitter.h"
+#include "hal/simulated_fc_link.h"
+#include "planner/fault_manager.h"
+#include "planner/gcs_command_handler.h"
+#include "util/mock_clock.h"
 
-#include "comms/heartbeat_decision.h"
-
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <vector>
 
 #include <gtest/gtest.h>
 
-using drone::comms::evaluate_heartbeat;
+namespace {
+
 using drone::comms::HeartbeatAction;
+using drone::comms::TrajectoryHeartbeat;
 using namespace std::chrono_literals;
 
-namespace {
-constexpr auto kHeartbeatPeriod = 40ms;
-constexpr auto kMaxStale        = 5000ms;
+constexpr uint64_t ns(std::chrono::milliseconds time) {
+    return std::chrono::nanoseconds(time).count();
+}
+
+TEST(CommsHeartbeatTest, NoMotionCacheDoesNotTriggerReplayOrHold) {
+    TrajectoryHeartbeat heartbeat(1000ms);
+    EXPECT_EQ(heartbeat.tick(ns(10s)), HeartbeatAction::None);
+}
+
+TEST(CommsHeartbeatTest, ReplaysUntilDeadlineThenLatchesIndependentHold) {
+    TrajectoryHeartbeat heartbeat(1000ms);
+    ASSERT_TRUE(heartbeat.accepts(ns(1s), ns(1s)));
+    heartbeat.forwarded(ns(1s), ns(1s));
+
+    EXPECT_EQ(heartbeat.tick(ns(1039ms)), HeartbeatAction::None);
+    EXPECT_EQ(heartbeat.tick(ns(1040ms)), HeartbeatAction::Replay);
+    heartbeat.replayed(ns(1040ms));
+    EXPECT_EQ(heartbeat.tick(ns(1079ms)), HeartbeatAction::None);
+
+    EXPECT_EQ(heartbeat.tick(ns(1999ms)), HeartbeatAction::Replay);
+    heartbeat.replayed(ns(1999ms));
+    EXPECT_FALSE(heartbeat.accepts(ns(2s), ns(2s)));
+    EXPECT_EQ(heartbeat.tick(ns(2s)), HeartbeatAction::RequestHold);
+    heartbeat.hold_attempted(true, ns(2s));
+    EXPECT_EQ(heartbeat.tick(ns(3s)), HeartbeatAction::None);
+    EXPECT_FALSE(heartbeat.accepts(ns(3s), ns(3s)));
+    EXPECT_FALSE(heartbeat.permits_motion(ns(3s)));
+}
+
+TEST(CommsHeartbeatTest, ChecksProducerTimestampAndRejectsFutureAndDuplicatePackets) {
+    TrajectoryHeartbeat heartbeat(500ms);
+    EXPECT_FALSE(heartbeat.accepts(ns(500ms), ns(1s)));
+    EXPECT_FALSE(heartbeat.accepts(ns(1001ms), ns(1s)));
+    ASSERT_TRUE(heartbeat.accepts(ns(501ms), ns(1s)));
+    heartbeat.forwarded(ns(501ms), ns(1s));
+
+    EXPECT_FALSE(heartbeat.accepts(ns(501ms), ns(1s)));
+    EXPECT_EQ(heartbeat.tick(ns(1001ms)), HeartbeatAction::RequestHold);
+}
+
+TEST(CommsHeartbeatTest, OnlyNewForwardedCommandsRenewTheDeadline) {
+    TrajectoryHeartbeat heartbeat(500ms);
+    heartbeat.forwarded(ns(1s), ns(1s));
+    ASSERT_TRUE(heartbeat.accepts(ns(1400ms), ns(1450ms)));
+    heartbeat.forwarded(ns(1400ms), ns(1450ms));
+    EXPECT_EQ(heartbeat.tick(ns(1899ms)), HeartbeatAction::Replay);
+    EXPECT_EQ(heartbeat.tick(ns(1900ms)), HeartbeatAction::RequestHold);
+}
+
+TEST(CommsHeartbeatTest, RetriesRejectedHoldWithoutResumingMotion) {
+    TrajectoryHeartbeat heartbeat(1000ms);
+    heartbeat.forwarded(ns(1s), ns(1s));
+    ASSERT_EQ(heartbeat.tick(ns(2s)), HeartbeatAction::RequestHold);
+    heartbeat.hold_attempted(false, ns(2s));
+
+    EXPECT_FALSE(heartbeat.accepts(ns(2200ms), ns(2200ms)));
+    EXPECT_EQ(heartbeat.tick(ns(2249ms)), HeartbeatAction::None);
+    EXPECT_EQ(heartbeat.tick(ns(2250ms)), HeartbeatAction::RequestHold);
+    heartbeat.hold_attempted(true, ns(2250ms));
+    EXPECT_EQ(heartbeat.tick(ns(3s)), HeartbeatAction::None);
+}
+
+TEST(CommsHeartbeatTest, LandingCancelsPendingHoldAndRearmRequiresNewSetpoint) {
+    TrajectoryHeartbeat heartbeat(1000ms);
+    heartbeat.forwarded(ns(1s), ns(1s));
+    ASSERT_EQ(heartbeat.tick(ns(2s)), HeartbeatAction::RequestHold);
+    heartbeat.hold_attempted(false, ns(2s));
+    heartbeat.suspend();
+    EXPECT_EQ(heartbeat.tick(ns(3s)), HeartbeatAction::None);
+    EXPECT_FALSE(heartbeat.accepts(ns(3s), ns(3s)));
+
+    heartbeat.armed(ns(3s));
+    EXPECT_EQ(heartbeat.tick(ns(3025ms)), HeartbeatAction::None);
+    EXPECT_FALSE(heartbeat.accepts(ns(3s), ns(3025ms)));
+    EXPECT_TRUE(heartbeat.accepts(ns(3001ms), ns(3025ms)));
+}
+
+class RecordingFCLink : public drone::hal::SimulatedFCLink {
+public:
+    bool send_trajectory(float vx, float, float, float) override {
+        velocities.push_back(vx);
+        return true;
+    }
+
+    bool send_mode(uint8_t mode) override {
+        modes.push_back(mode);
+        if (reject_next_mode) {
+            reject_next_mode = false;
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<float>   velocities;
+    std::vector<uint8_t> modes;
+    bool                 reject_next_mode = false;
+};
+
+drone::ipc::FCCommand command_at(drone::ipc::FCCommandType type, uint64_t sequence,
+                                 uint64_t stamp) {
+    drone::ipc::FCCommand command{};
+    command.command      = type;
+    command.sequence_id  = sequence;
+    command.timestamp_ns = stamp;
+    command.valid        = true;
+    return command;
+}
+
+drone::ipc::TrajectoryCmd motion_at(uint64_t stamp) {
+    drone::ipc::TrajectoryCmd trajectory{};
+    trajectory.velocity_x   = 3.0f;
+    trajectory.timestamp_ns = stamp;
+    trajectory.valid        = true;
+    return trajectory;
+}
+
+class FCTransmitterTest : public ::testing::Test {
+protected:
+    drone::util::ScopedMockClock clock{ns(1s)};
+    RecordingFCLink              fc;
+    std::atomic<uint64_t>        hold_since_ns{0};
+    drone::comms::FCTransmitter  transmitter{fc, 1000ms, hold_since_ns};
+
+    void check_rejected_mode(drone::ipc::FCCommandType type, uint8_t mode) {
+        transmitter.tick({}, motion_at(ns(1s)));
+        fc.reject_next_mode = true;
+        clock.mock().advance_ms(50);
+        transmitter.tick(command_at(type, 1, ns(1050ms)), {});
+        EXPECT_EQ(fc.velocities, std::vector<float>{3.0f});
+        EXPECT_EQ(fc.modes, std::vector<uint8_t>{mode});
+
+        clock.mock().advance_ms(100);
+        transmitter.tick({}, motion_at(ns(1150ms)));
+        EXPECT_EQ(fc.velocities, std::vector<float>{3.0f});
+        EXPECT_EQ(fc.modes, std::vector<uint8_t>{mode});
+
+        clock.mock().advance_ms(150);
+        transmitter.tick({}, {});
+        EXPECT_EQ(fc.modes, (std::vector<uint8_t>{mode, mode}));
+        EXPECT_EQ(fc.velocities, std::vector<float>{3.0f});
+    }
+
+    void check_restarted_planner(drone::ipc::FCCommandType type, uint8_t mode) {
+        using drone::ipc::FCCommandType;
+        transmitter.tick(command_at(FCCommandType::ARM, 100, ns(1s)), {});
+        clock.mock().advance_ms(50);
+        transmitter.tick(command_at(FCCommandType::TAKEOFF, 101, ns(1050ms)),
+                         motion_at(ns(1050ms)));
+        clock.mock().advance_ms(1000);
+        transmitter.tick({}, {});
+        ASSERT_EQ(fc.modes, std::vector<uint8_t>{0});
+
+        clock.mock().advance_ms(50);
+        transmitter.tick(command_at(type, 1, ns(2100ms)), {});
+        transmitter.tick(command_at(FCCommandType::RTL, 102, ns(1100ms)), {});
+        EXPECT_EQ(fc.modes, (std::vector<uint8_t>{0, mode}));
+    }
+};
+
+TEST_F(FCTransmitterTest, RejectedLandRemovesMotionEvenWithoutStopPacket) {
+    check_rejected_mode(drone::ipc::FCCommandType::LAND, 2);
+}
+
+TEST_F(FCTransmitterTest, RejectedRtlRemovesMotionEvenWithoutStopPacket) {
+    check_rejected_mode(drone::ipc::FCCommandType::RTL, 3);
+}
+
+TEST_F(FCTransmitterTest, FreshLandFromRestartedPlannerSupersedesHold) {
+    check_restarted_planner(drone::ipc::FCCommandType::LAND, 2);
+}
+
+TEST_F(FCTransmitterTest, FreshRtlFromRestartedPlannerSupersedesHold) {
+    check_restarted_planner(drone::ipc::FCCommandType::RTL, 3);
+}
+
+TEST_F(FCTransmitterTest, RejectsExpiredDuplicateAndFutureCommands) {
+    using drone::ipc::FCCommandType;
+    clock.mock().advance_ms(5000);
+    transmitter.tick(command_at(FCCommandType::LAND, 1, ns(1s)), {});
+    transmitter.tick(command_at(FCCommandType::LAND, 1, ns(6001ms)), {});
+    EXPECT_TRUE(fc.modes.empty());
+
+    const auto fresh = command_at(FCCommandType::LAND, 1, ns(6s));
+    transmitter.tick(fresh, {});
+    transmitter.tick(fresh, {});
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{2});
+}
+
+TEST_F(FCTransmitterTest, ShortStallLatchesHoldAndStartsPlannerEscalation) {
+    transmitter.tick({}, motion_at(ns(1s)));
+    clock.mock().advance_ms(1460);
+    transmitter.tick({}, motion_at(ns(2450ms)));
+    EXPECT_EQ(fc.velocities, std::vector<float>{3.0f});
+    ASSERT_EQ(fc.modes, std::vector<uint8_t>{0});
+    ASSERT_EQ(hold_since_ns.load(), ns(2460ms));
+
+    drone::planner::SharedFlightState      flight;
+    const drone::ipc::TrajectoryHoldStatus status{ns(2460ms), hold_since_ns.load()};
+    flight.observe_trajectory_hold(status, ns(2460ms), true);
+    ASSERT_TRUE(flight.trajectory_hold_active);
+
+    drone::planner::FaultConfig config;
+    config.loiter_escalation_timeout_ns = ns(30s);
+    drone::planner::FaultManager faults(config);
+    faults.set_planner_stall(flight.trajectory_hold_active);
+    drone::ipc::FCState fc_state{};
+    fc_state.armed             = true;
+    fc_state.connected         = true;
+    fc_state.battery_remaining = 100.0f;
+    fc_state.timestamp_ns      = ns(2460ms);
+    const auto hold            = faults.evaluate({}, fc_state, ns(2460ms), ns(2460ms));
+    EXPECT_EQ(hold.recommended_action, drone::ipc::FaultAction::LOITER);
+    EXPECT_NE(hold.active_faults & drone::ipc::FaultType::FAULT_PLANNER_STALL, 0u);
+
+    const uint64_t after_timeout = ns(32461ms);
+    fc_state.timestamp_ns        = after_timeout;
+    const auto rtl               = faults.evaluate({}, fc_state, after_timeout, after_timeout);
+    EXPECT_EQ(rtl.recommended_action, drone::ipc::FaultAction::RTL);
+}
+
 }  // namespace
-
-TEST(HeartbeatDecision, NoCachedTrajectoryReturnsNone) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/false,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/100ms,
-                                 /*since_last_new_traj=*/100ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::None);
-}
-
-TEST(HeartbeatDecision, RtlLandBlockReturnsNone) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/true,
-                                 /*since_last_send=*/100ms,
-                                 /*since_last_new_traj=*/100ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::None)
-        << "RTL/LAND sentinel must suppress heartbeat — otherwise stale velocity "
-           "commands re-enter offboard during descent (Issue #340 violation)";
-}
-
-TEST(HeartbeatDecision, FreshSendThisTickReturnsNone) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/true,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/100ms,
-                                 /*since_last_new_traj=*/100ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::None)
-        << "fresh trajectory just sent — heartbeat must not double-send";
-}
-
-TEST(HeartbeatDecision, WithinHeartbeatPeriodReturnsNone) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/30ms,
-                                 /*since_last_new_traj=*/30ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::None)
-        << "30ms < 40ms heartbeat period — too early to fire";
-}
-
-TEST(HeartbeatDecision, PastHeartbeatPeriodWithinStaleBoundReturnsSend) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/45ms,
-                                 /*since_last_new_traj=*/45ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::Send)
-        << "45ms > 40ms heartbeat period AND < 5000ms stale bound → SEND";
-}
-
-TEST(HeartbeatDecision, PastStaleBoundReturnsSuppressStale) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/45ms,
-                                 /*since_last_new_traj=*/6000ms, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::SuppressStale)
-        << "6000ms > 5000ms stale bound on since_last_new_traj → suppress; "
-           "P4 may have died, replaying stale velocity commands forever is unsafe";
-}
-
-TEST(HeartbeatDecision, BoundaryAtExactlyHeartbeatPeriodReturnsSend) {
-    // Rule uses `since_last_send >= kHeartbeatPeriod` (inclusive) so exactly
-    // 40ms must fire.  Off-by-one regression would change `>=` to `>`.
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/kHeartbeatPeriod,
-                                 /*since_last_new_traj=*/kHeartbeatPeriod, kHeartbeatPeriod,
-                                 kMaxStale),
-              HeartbeatAction::Send);
-}
-
-TEST(HeartbeatDecision, BoundaryAtExactlyMaxStaleReturnsSend) {
-    // Rule uses `since_last_new_traj > kMaxStale` (strict) so exactly
-    // the bound is still SEND, not SuppressStale.  Off-by-one regression
-    // would make exactly-bound suppress.
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/kHeartbeatPeriod,
-                                 /*since_last_new_traj=*/kMaxStale, kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::Send);
-}
-
-TEST(HeartbeatDecision, JustPastMaxStaleReturnsSuppressStale) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/kHeartbeatPeriod,
-                                 /*since_last_new_traj=*/kMaxStale + 1ms, kHeartbeatPeriod,
-                                 kMaxStale),
-              HeartbeatAction::SuppressStale);
-}
-
-// PR #684 Copilot review: this is the actual P4-dead safety net test.
-// In the pre-fix single-staleness design, `staleness` was reset on
-// every heartbeat send, so a permanently-silent P4 with the heartbeat
-// firing every 40 ms kept staleness near 0 and the stale-bound NEVER
-// fired — the safety net did nothing.  With two timestamps, a
-// since_last_send of 40 ms (heartbeat just fired) but
-// since_last_new_traj of 6000 ms (P4 silent the whole time) MUST
-// trigger SuppressStale.
-TEST(HeartbeatDecision, P4SilentForeverWithHeartbeatActiveStillSuppresses) {
-    EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false,
-                                 /*have_cached=*/true,
-                                 /*blocked=*/false,
-                                 /*since_last_send=*/40ms,        // heartbeat just fired
-                                 /*since_last_new_traj=*/6000ms,  // P4 silent for 6 s
-                                 kHeartbeatPeriod, kMaxStale),
-              HeartbeatAction::SuppressStale)
-        << "P4 silent for 6 s WITH heartbeat-period reset must STILL trigger "
-           "SuppressStale.  Pre-Copilot-fix this case spurious-passed because "
-           "since_last_send was used for both gates and reset on heartbeat send.";
-}

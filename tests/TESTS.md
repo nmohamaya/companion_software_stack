@@ -697,14 +697,14 @@ unconfirmed approach warnings.
 
 ---
 
-### test_gcs_command_handler.cpp — 25 tests
+### test_gcs_command_handler.cpp — 21 tests
 
 **What it tests:** `GCSCommandHandler` — GCS command dispatch (RTL, LAND,
 MISSION_UPLOAD) with deduplication by timestamp and correlation ID propagation.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `GCSCommandHandlerTest` | 25 | RTL dispatch + FSM transition, LAND dispatch + land_sent flag, duplicate timestamp ignored, correlation ID persists, mission upload loads waypoints, disconnected subscriber ignored, PAUSE/RESUME commands, ABORT command, waypoint upload validation, geofence upload |
+| `GCSCommandHandlerTest` | 21 | RTL dispatch + FSM transition, LAND dispatch + land_sent flag, duplicate timestamp ignored, correlation ID persists, mission upload loads waypoints, disconnected subscriber ignored, pause position and heading, resume during regular LOITER, resume blocked during a comms Hold, ABORT command, waypoint upload validation, geofence upload |
 
 **Key files under test:** `planner/gcs_command_handler.h`
 
@@ -723,7 +723,7 @@ escalation-only policy (never downgrade from a previously applied action).
 
 ---
 
-### test_mission_state_tick.cpp — 46 tests
+### test_mission_state_tick.cpp — 47 tests
 
 **What it tests:** `MissionStateTick` — per-tick FSM logic for all mission
 states (PREFLIGHT, TAKEOFF, NAVIGATE, NAVIGATE_UNSTUCK, RTL, LAND) with
@@ -741,7 +741,7 @@ cases.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `MissionStateTickTest` | 20 | PREFLIGHT ARM retry, armed → TAKEOFF transition, takeoff altitude threshold, SURVEY yaw sweep + grid promotion, waypoint reached + payload trigger, mission complete → RTL, disarm detection during NAVIGATE, NAVIGATE_UNSTUCK disarm-abort (#503), RTL disarm → IDLE, landed transition → IDLE + fault reset, land_sent guard, waypoint overshoot advances to next, survey target_yaw wrapping to [-π,π], **Issue #716 PREFLIGHT ARM gating**: waits when `fc_state.armable=false`, fires ARM on armable transition true, does not resend ARM within retry interval, handles armable true→false→true flicker without spurious re-arm |
+| `MissionStateTickTest` | 21 | Fresh zero-velocity setpoints during armed LOITER (#850), PREFLIGHT ARM retry, armed → TAKEOFF transition, takeoff altitude threshold, SURVEY yaw sweep + grid promotion, waypoint reached + payload trigger, mission complete → RTL, disarm detection during NAVIGATE, NAVIGATE_UNSTUCK disarm-abort (#503), RTL disarm → IDLE, landed transition → IDLE + fault reset, land_sent guard, waypoint overshoot advances to next, survey target_yaw wrapping to [-π,π], **Issue #716 PREFLIGHT ARM gating**: waits when `fc_state.armable=false`, fires ARM on armable transition true, does not resend ARM within retry interval, handles armable true→false→true flicker without spurious re-arm |
 | `MissionStateTickDebounceTest` | 7 | **Issue #740 ARM-gate stability debounce**: flicker resets the stability window (no premature ARM after EKF2 blip); continuous armable for the full window fires ARM exactly once; continuous armable below the window does not fire ARM. **PR #743 additions**: clock-rewind safety guard (false-green protection against unsigned-subtraction underflow); ARM-retry × debounce compose correctly at production defaults (no duplicate ARM within 3s retry, second ARM after 3s+); exact-window boundary semantics (3.0s == window_ns counts as elapsed); armed-transition resets `armable_first_seen_ns_` for future re-PREFLIGHT |
 | `MissionStateTickDebounceConfigTest` | 1 | Zero-window config disables the debounce (preserves legacy single-tick behaviour for headless dev / non-Gazebo tests) |
 | `MissionStateTickTakeoffSettleTest` | 6 | **Issue #740 Layer 4 post-ARM settle gate**: takeoff held until N consecutive settled (level + near-zero-velocity) FCState observations, fires exactly on the Nth; tilt excursion mid-window resets the counter; **velocity excursion** mid-window resets (PR #763 review); **non-finite (NaN) FC estimate** counts as excursion, isolating the `std::isfinite` guard (PR #763 review); a disarm mid-window clears the counter so a re-arm must re-accumulate the full N; **never-settles** holds PREFLIGHT indefinitely (fail-safe, escalation tracked in #718) |
@@ -787,7 +787,7 @@ cases.
 **What it tests:** Documentation tests for the [#767](https://github.com/nmohamaya/companion_software_stack/issues/767) tactical clock migration (sub-issue of clock-modernisation epic [#766](https://github.com/nmohamaya/companion_software_stack/issues/766)). Three production sites were migrated from direct `std::chrono::steady_clock::now()` to `drone::util::get_clock()` so they share a clock domain with the existing `get_clock()` consumers and with future `MockClock` / `GazeboSimClock` ([#769](https://github.com/nmohamaya/companion_software_stack/issues/769)) / `FCSystemTimeClock` ([#770](https://github.com/nmohamaya/companion_software_stack/issues/770)) backends:
 
 1. P3 cosys-passthrough pose stamp at `process3_slam_vio_nav/src/main.cpp:376` (producer of `pose.timestamp_ns`).
-2. P5 `fc_tx_thread` heartbeat suppressor at `process5_comms/src/main.cpp:165, 263, 298` (`now_init`, `now_send`, `now` driving the period + stale-bound gates around `evaluate_heartbeat`).
+2. P5 `fc_tx_thread` uses the injectable monotonic clock for trajectory freshness, heartbeat replay and the switch to Hold.
 3. P4 pose-staleness consumer at `process4_mission_planner/src/main.cpp:887` (the inline `now_ns` feeding both the SAFETY-CRITICAL inline staleness check at line 891 and `FaultManager.evaluate(... now_ns ...)` at line 943).
 
 **Honest scope statement.** These tests do NOT regression-lock the migrated production lines — the sites are inside long thread loops that aren't extracted into separately-linkable functions, so a unit test cannot detect a revert from `get_clock()` back to `steady_clock::now()` at any specific call site. The PR review for #767 surfaced this gap (review-test-quality + Copilot, multiple-agent agreement); the honest framing here is documentation, not pretend-regression-lock. Real call-site coverage would need a static text-grep CI gate (tracked under the bulk-migration enforcement issue), an integration test running each process with mockable instrumentation, or a refactor extracting the time source into a separately-testable seam. All three are out of scope for the tactical migration tracked here.
@@ -867,6 +867,16 @@ hover-fallback counter (Issue #645), and pure-pursuit look-ahead.
 ---
 
 ## P5 — Comms
+
+### test_comms_heartbeat.cpp — 12 tests
+
+Covers trajectory age at the source, periodic replay before the deadline,
+Hold at the deadline, rejected Hold retries, continued Hold after planner
+input resumes, and fresh motion after a new successful arm. Transmit-loop
+tests cover rejected LAND and RTL with no stop packet, commands after a
+planner restart, stale command rejection and planner escalation after a short
+comms Hold.
+
 
 ### test_comms.cpp — 13 tests
 

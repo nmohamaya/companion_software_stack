@@ -153,6 +153,9 @@ int main(int argc, char* argv[]) {
     auto health_sub =
         ctx.bus.subscribe_optional<drone::ipc::SystemHealth>(drone::ipc::topics::SYSTEM_HEALTH);
 
+    auto hold_status_sub = ctx.bus.subscribe_optional<drone::ipc::TrajectoryHoldStatus>(
+        drone::ipc::topics::TRAJECTORY_HOLD_STATUS);
+
     // ── Create publishers ───────────────────────────────────
     auto status_pub =
         ctx.bus.advertise<drone::ipc::MissionStatus>(drone::ipc::topics::MISSION_STATUS);
@@ -915,8 +918,8 @@ int main(int argc, char* argv[]) {
     // ── Main planning loop (10 Hz) ──────────────────────────
     // Execution order contract:
     //   1. Read inputs → 2. Pose staleness → 3. Obstacle cross-check →
-    //   4. Geofence → 5. Fault evaluate → 6. Fault execute →
-    //   7. GCS commands → 8. State tick → 9. Publish status
+    //   4. Geofence → 5. Fault evaluate → 6. GCS commands →
+    //   7. Fault execute → 8. State tick → 9. Publish status
     constexpr uint64_t kPoseStaleThresholdNs = 500'000'000ULL;
     uint64_t           pose_stale_count      = 0;
     uint64_t           loop_tick             = 0;
@@ -1137,7 +1140,13 @@ int main(int argc, char* argv[]) {
         // by consume, and FaultManager's escalation-only policy keeps
         // the fault bit raised until `reset()` runs (next mission).
         fault_mgr.set_preflight_timeout(state_tick.consume_preflight_timeout_event());
-        fault_mgr.set_planner_stall(stall_handler.consume_event());
+        drone::ipc::TrajectoryHoldStatus hold_status{};
+        auto&                            flight_state = state_tick.flight_state();
+        if (hold_status_sub->receive(hold_status)) {
+            flight_state.observe_trajectory_hold(hold_status, now_ns, fc_state.armed);
+        }
+        const bool watchdog_stall = stall_handler.consume_event();
+        fault_mgr.set_planner_stall(watchdog_stall || flight_state.trajectory_hold_active);
 
         auto fault = [&]() {
             drone::util::ScopedDiagTimer              t(diag, "FaultEval");
@@ -1147,13 +1156,14 @@ int main(int argc, char* argv[]) {
                                       pose.quality);
         }();
 
-        // ── 6. Fault execute ────────────────────────────────
-        fault_exec.execute(fault, fsm, send_fc, *traj_pub, state_tick.flight_state(), now_ns);
-        fault_exec.log_new_faults(fault.active_faults);
+        // ── 6. GCS commands ─────────────────────────────────
+        // Give operator LAND precedence over a Hold timeout on the same tick.
+        gcs_handler.process(*gcs_sub, *mission_upload_sub, fsm, send_fc, *traj_pub, flight_state,
+                            pose, diag);
 
-        // ── 7. GCS commands ─────────────────────────────────
-        gcs_handler.process(*gcs_sub, *mission_upload_sub, fsm, send_fc, *traj_pub,
-                            state_tick.flight_state(), diag);
+        // ── 7. Fault execute ────────────────────────────────
+        fault_exec.execute(fault, fsm, send_fc, *traj_pub, flight_state, now_ns);
+        fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,
@@ -1176,6 +1186,7 @@ int main(int argc, char* argv[]) {
 
         // Handle fault reset on landing
         if (state_tick.consume_fault_reset()) {
+            flight_state.trajectory_hold_active = false;
             fault_mgr.reset();
             fault_exec.reset();
         }

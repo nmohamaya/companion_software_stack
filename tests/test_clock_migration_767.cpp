@@ -51,8 +51,8 @@
 
 #include <gtest/gtest.h>
 
-using drone::comms::evaluate_heartbeat;
 using drone::comms::HeartbeatAction;
+using drone::comms::TrajectoryHeartbeat;
 using drone::planner::FaultManager;
 using drone::util::get_clock;
 using drone::util::ScopedMockClock;
@@ -130,76 +130,20 @@ TEST_F(ClockMigration767Test, P4FaultManagerStaleCheckIsMockClockDriven) {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// P5 fc_tx_thread heartbeat suppressor (process5_comms/src/main.cpp)
+// P5 trajectory replay and Hold share the mockable monotonic clock.
 // ──────────────────────────────────────────────────────────────────────
-//
-// Mirrors the production wiring exactly (constants taken from
-// process5_comms/src/main.cpp:154-155):
-//   constexpr std::chrono::milliseconds kHeartbeatPeriod{40};
-//   constexpr std::chrono::milliseconds kMaxHeartbeatStaleMs{5000};
-//
-// Pre-migration, exercising the (None → Send → SuppressStale) sequence
-// for these specific gates required std::this_thread::sleep_for(>5040 ms)
-// of real wall time.  Post-migration the same sequence runs in
-// microseconds via ScopedMockClock + advance_ms().
 TEST_F(ClockMigration767Test, P5HeartbeatStaleBoundIsMockClockDriven) {
-    constexpr auto kHeartbeatPeriod   = std::chrono::milliseconds(40);
-    constexpr auto kMaxHeartbeatStale = std::chrono::milliseconds(5'000);
+    TrajectoryHeartbeat heartbeat(std::chrono::milliseconds(1000));
+    const auto          now = get_clock().now_ns();
+    heartbeat.forwarded(now, now);
+    EXPECT_EQ(heartbeat.tick(now), HeartbeatAction::None);
 
-    const auto                            now_init      = get_clock().now();
-    std::chrono::steady_clock::time_point last_send     = now_init;
-    std::chrono::steady_clock::time_point last_new_traj = now_init;
-
-    // T = 0 ms: nothing has been sent, nothing is stale → None.
-    {
-        const auto now = get_clock().now();
-        const auto since_last_send =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_send);
-        const auto since_last_new =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_new_traj);
-        EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false, /*have_cached_trajectory=*/true,
-                                     /*blocked_by_mode_change=*/false, since_last_send,
-                                     since_last_new, kHeartbeatPeriod, kMaxHeartbeatStale),
-                  HeartbeatAction::None);
-    }
-
-    // T = 50 ms: past the heartbeat period (40 ms), within the stale
-    // bound (5'000 ms) → Send.  Pre-migration this test could never use
-    // a 50 ms wall delay reliably under CI load; mock-clock makes it deterministic.
     guard_.mock().advance_ms(50);
-    {
-        const auto now = get_clock().now();
-        const auto since_last_send =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_send);
-        const auto since_last_new =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_new_traj);
-        EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false, /*have_cached_trajectory=*/true,
-                                     /*blocked_by_mode_change=*/false, since_last_send,
-                                     since_last_new, kHeartbeatPeriod, kMaxHeartbeatStale),
-                  HeartbeatAction::Send);
-    }
+    EXPECT_EQ(heartbeat.tick(get_clock().now_ns()), HeartbeatAction::Replay);
+    heartbeat.replayed(get_clock().now_ns());
 
-    // Send the heartbeat: last_send moves forward, last_new_traj does NOT
-    // (heartbeat replays don't reset the stale-bound — the bug PR #684
-    // fixed in production was that the original single-timestamp design
-    // never tripped the stale bound under heartbeat replay).
-    last_send = get_clock().now();
-
-    // T = 50 + 4'951 = 5'001 ms: past the stale bound measured from
-    // last_new_traj → SuppressStale.  Pre-migration this exercise would
-    // have required a real >5 s sleep_for and made CI flaky on slow runners.
-    guard_.mock().advance_ms(4'951);
-    {
-        const auto now = get_clock().now();
-        const auto since_last_send =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_send);
-        const auto since_last_new =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_new_traj);
-        EXPECT_EQ(evaluate_heartbeat(/*sent_this_tick=*/false, /*have_cached_trajectory=*/true,
-                                     /*blocked_by_mode_change=*/false, since_last_send,
-                                     since_last_new, kHeartbeatPeriod, kMaxHeartbeatStale),
-                  HeartbeatAction::SuppressStale);
-    }
+    guard_.mock().advance_ms(950);
+    EXPECT_EQ(heartbeat.tick(get_clock().now_ns()), HeartbeatAction::RequestHold);
 }
 
 }  // namespace

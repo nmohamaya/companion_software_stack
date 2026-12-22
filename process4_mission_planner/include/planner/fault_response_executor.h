@@ -26,16 +26,27 @@ public:
     void execute(const FaultState& fault, MissionFSM& fsm, const FCSendFn& send_fc,
                  drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub,
                  SharedFlightState& flight_state, uint64_t now_ns) {
-        if (fault.recommended_action <= last_fault_action_ ||
-            fault.recommended_action <= FaultAction::NONE || fsm.state() == MissionState::IDLE ||
-            fsm.state() == MissionState::PREFLIGHT)
-            return;
+        const auto state = fsm.state();
+        // LAND owns the flight-controller mode while descending, even if Comms
+        // is still retrying the request. An automatic RTL must not replace it.
+        if (state == MissionState::LAND && fault.recommended_action == FaultAction::RTL) return;
 
-        // During COLLISION_RECOVERY, only allow high-severity escalation (RTL, EMERGENCY_LAND).
-        // Lower-severity actions (WARN, LOITER) are skipped to avoid disrupting the recovery.
-        if (fsm.state() == MissionState::COLLISION_RECOVERY &&
-            fault.recommended_action < FaultAction::RTL)
+        const bool comms_hold = flight_state.trajectory_hold_active &&
+                                fault.recommended_action == FaultAction::LOITER &&
+                                state != MissionState::RTL && state != MissionState::LAND &&
+                                state != MissionState::EMERGENCY;
+        const bool enter_comms_loiter = comms_hold && state != MissionState::LOITER;
+        if ((!enter_comms_loiter && fault.recommended_action <= last_fault_action_) ||
+            fault.recommended_action <= FaultAction::NONE || state == MissionState::IDLE ||
+            state == MissionState::PREFLIGHT) {
             return;
+        }
+
+        // A comms Hold already blocked motion, including collision recovery.
+        if (state == MissionState::COLLISION_RECOVERY &&
+            fault.recommended_action < FaultAction::RTL && !comms_hold) {
+            return;
+        }
 
         DRONE_LOG_WARN("[FaultMgr] Escalation: {} → {} (reason: {}) active_faults=[{}]",
                        fault_action_name(last_fault_action_),
@@ -47,7 +58,11 @@ public:
                 // Log only — continue mission
                 break;
             case FaultAction::LOITER:
-                if (fsm.state() == MissionState::TAKEOFF || fsm.state() == MissionState::NAVIGATE) {
+                if (comms_hold) {
+                    fsm.on_loiter();
+                    fsm.set_fault_triggered(true);
+                } else if (fsm.state() == MissionState::TAKEOFF ||
+                           fsm.state() == MissionState::NAVIGATE) {
                     publish_stop_trajectory(traj_pub, now_ns);
                     fsm.on_loiter();
                     fsm.set_fault_triggered(true);
