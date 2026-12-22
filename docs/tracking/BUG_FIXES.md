@@ -2274,6 +2274,19 @@ Also **1 Process config test** (`ProcessConfig::LoadFromDefaultJsonFile`) had th
 
 ## CI / Tooling
 
+### 2026-12-16 — systemd producer crashes left consumers down (Issue #848)
+
+A crash could stop the target and unrelated services through `Requires=`.
+With the target kept active, `BindsTo=` still stopped the affected consumers
+before systemd scheduled the producer's automatic restart. On systemd 249,
+adding `PartOf=` on the consumer alone left those consumers inactive.
+
+The target now uses `Wants=` to group the workers. Producers explicitly queue
+their stopped consumers after reporting readiness. Run
+`tests/test_systemd_recovery.sh` in a disposable systemd container to reproduce
+the crash matrix and verify the corrected recovery graph.
+
+
 ---
 
 ### Fix #58 — Scenario report misdiagnosed over-promotion as "VIO staleness / re-run" + fail-open contact gate (Issue #799 Phase C)

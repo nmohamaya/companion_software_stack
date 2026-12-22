@@ -1531,6 +1531,16 @@ tests cover the deadline, command precedence, and pause behavior.
 
 ---
 
+### 2026-12-16 — Restore dependent services after systemd recovery (Issue #848)
+
+The target stays active during individual service crashes. Video capture,
+SLAM and comms restart their stopped consumers after reporting readiness.
+The deployed dependency graph now follows the data flow from video to SLAM
+and from SLAM to perception. A disposable-container test exercises each
+worker crash, the monitor's clean exit, and operator start and stop behavior.
+
+---
+
 ## Updated Summary (Post Watchdog + systemd — All Hardening Complete)
 
 | Metric | Hardening (Tiers 1-2) | **Watchdog + systemd (Final)** |

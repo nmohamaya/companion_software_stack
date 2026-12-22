@@ -1,16 +1,16 @@
 # deploy/systemd/drone-slam-vio-nav.service
 # Process 3 — SLAM / VIO / Navigation: visual-inertial odometry, pose estimation.
 #
-# Depends on perception for fused detections.
-# BindsTo ensures slam_vio_nav is stopped when perception stops, AND
-# restarted when perception restarts (unlike Requires, which only stops).
+# Consumes stereo frames from video capture and publishes pose for perception
+# and mission planning.
 
 [Unit]
 Description=Drone SLAM/VIO/Nav (P3)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
-After=network-online.target drone-perception.service
-BindsTo=drone-perception.service
+ConditionPathExists=!/etc/drone/disabled/drone-slam-vio-nav.service
+After=network-online.target drone-video-capture.service
+BindsTo=drone-video-capture.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 
@@ -18,6 +18,10 @@ StartLimitIntervalSec=30s
 Type=notify
 NotifyAccess=main
 ExecStart=/opt/drone/bin/slam_vio_nav --config /etc/drone/config.json --json-logs
+# Clear stale pose consumers by starting them again after READY=1.
+ExecStartPost=-/bin/sh -ec 'if /usr/bin/systemctl --quiet is-active drone-stack.target; then \
+    /usr/bin/systemctl --no-block --job-mode=fail start drone-perception.service drone-mission-planner.service; \
+fi'
 Restart=on-failure
 RestartSec=2s
 WatchdogSec=10s

@@ -154,6 +154,30 @@ public:
     explicit MissionStateTick(const StateTickConfig& config)
         : config_(config), stuck_detector_(config.stuck_detector) {}
 
+    /// Resolve initial mission startup from live FC telemetry once per process.
+    void start_if_disarmed(MissionFSM& fsm, const drone::ipc::FCState& fc_state, uint64_t now_ns) {
+        if (!awaiting_startup_fc_) return;
+        if (fsm.state() != MissionState::IDLE) {
+            awaiting_startup_fc_ = false;
+            return;
+        }
+        constexpr uint64_t freshness_ns = 3'000'000'000;
+        if (!fc_state.connected || fc_state.timestamp_ns == 0 ||
+            fc_state.timestamp_ns < startup_ns_ || fc_state.timestamp_ns > now_ns ||
+            now_ns - fc_state.timestamp_ns > freshness_ns || !fc_state.validate()) {
+            return;
+        }
+
+        awaiting_startup_fc_ = false;
+        if (fc_state.armed) {
+            DRONE_LOG_WARN("[Planner] FC already armed at startup; staying IDLE without "
+                           "resuming the mission. Restart the planner with the FC disarmed "
+                           "to begin a new mission.");
+            return;
+        }
+        fsm.on_arm();
+    }
+
     /// Execute one tick of the state machine.
     void tick(MissionFSM& fsm, const drone::ipc::Pose& pose, const drone::ipc::FCState& fc_state,
               const drone::ipc::DetectedObjectList& objects, IPathPlanner& planner,
@@ -297,6 +321,9 @@ private:
     std::chrono::steady_clock::time_point survey_start_time_{};
     float                                 survey_start_yaw_ = 0.0f;
     uint64_t                              survey_log_tick_  = 0;
+
+    uint64_t startup_ns_          = drone::util::get_clock().now_ns();
+    bool     awaiting_startup_fc_ = true;
 
     // Issue #716 + #740 — PREFLIGHT timing state.  All three throttles below
     // share a single clock domain (`drone::util::get_clock().now_ns()`) so

@@ -570,6 +570,62 @@ bash deploy/install_dependencies.sh --all
 
 ---
 
+### systemd recovery checklist
+
+1. Run the dependency test as root in a disposable, cgroup-enabled container
+   with systemd as PID 1 and Python 3 installed.
+
+   ```bash
+   bash tests/test_systemd_recovery.sh
+   ```
+
+   The test uses the shipped unit graph with lightweight workers that send
+   readiness and watchdog notifications. It kills each worker in turn,
+   verifies that all seven return to active, and checks which instances
+   restarted. It also checks a clean system-monitor exit, an explicit comms
+   restart, a perception opt-out across SLAM and stack restart, and shutdown
+   through the target.
+
+2. Before deploying to a vehicle, run a smoke test with the companion binaries
+   and the deployment configuration on a bench with the flight controller
+   disarmed. Start `drone-stack.target` and check all seven services.
+
+   ```bash
+   systemctl status 'drone-*.service'
+   ```
+
+   Repeat the crash test for video capture, SLAM/VIO and comms using
+   `systemctl kill --kill-who=main --signal=SIGKILL drone-<worker>.service`.
+   Confirm all seven workers are active again. Check the journal and the
+   [restart table in ADR-004](../adr/ADR-004-process-thread-watchdog-architecture.md#25-layer-3--os-supervisor-issue-83)
+   to verify which workers restarted.
+
+On planner startup, the first fresh flight-controller state determines whether
+the planner enters preflight. If the controller is already armed, the planner
+stays idle and reports the decision in its journal. To start a new mission,
+land and disarm the vehicle, then restart the planner.
+
+To keep a consumer stopped across producer recovery or a stack restart, set
+its opt-out before stopping it. For example, to take perception offline:
+
+```bash
+sudo install -d /etc/drone/disabled
+sudo touch /etc/drone/disabled/drone-perception.service
+sudo systemctl stop drone-perception.service
+```
+
+The same opt-out is available for SLAM/VIO, mission planner and payload manager
+using their unit names. Opting out of SLAM/VIO also stops its dependent
+planner and perception services. To restore perception, remove its marker and
+start the unit:
+
+```bash
+sudo rm /etc/drone/disabled/drone-perception.service
+sudo systemctl start drone-perception.service
+```
+
+---
+
 ## 9. Build System Reference
 
 ### CMake Configure Summary
