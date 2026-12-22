@@ -86,6 +86,36 @@ TEST_F(FaultResponseExecutorTest, LoiterStopsTrajAndTransitions) {
         traj_pub.messages().back().valid);  // stop = zero-velocity valid cmd (P5 skips valid=false)
 }
 
+TEST_F(FaultResponseExecutorTest, LostMonitorInterruptsBackoffWithAnAnchoredLoiter) {
+    fsm.on_stuck();
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    Pose pose{};
+    pose.timestamp_ns   = 1000;
+    pose.translation[0] = 4;
+    pose.translation[1] = -3;
+    pose.translation[2] = 12;
+    pose.quaternion[0]  = std::cos(0.5);
+    pose.quaternion[3]  = std::sin(0.5);
+
+    FaultState fault;
+    fault.recommended_action = FaultAction::LOITER;
+    fault.active_faults      = to_uint(FAULT_SYSTEM_MONITOR_LOST);
+    executor.execute(fault, fsm, send_fc, traj_pub, flight_state, 1000, pose);
+
+    EXPECT_EQ(fsm.state(), MissionState::LOITER);
+    EXPECT_TRUE(fc_calls.empty());
+    ASSERT_EQ(traj_pub.messages().size(), 1u);
+    const auto& hold = traj_pub.messages().front();
+    EXPECT_TRUE(hold.valid);
+    EXPECT_FLOAT_EQ(hold.target_x, 4.0f);
+    EXPECT_FLOAT_EQ(hold.target_y, -3.0f);
+    EXPECT_FLOAT_EQ(hold.target_z, 12.0f);
+    EXPECT_FLOAT_EQ(hold.target_yaw, 1.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
+}
+
 // ═══════════════════════════════════════════════════════════
 // RTL action — sends FC command, stops trajectory
 // ═══════════════════════════════════════════════════════════

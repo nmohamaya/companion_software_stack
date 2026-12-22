@@ -1164,7 +1164,7 @@ int main(int argc, char* argv[]) {
                             pose, diag);
 
         // ── 7. Fault execute ────────────────────────────────
-        fault_exec.execute(fault, fsm, send_fc, *traj_pub, flight_state, now_ns);
+        fault_exec.execute(fault, fsm, send_fc, *traj_pub, flight_state, now_ns, pose);
         fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────

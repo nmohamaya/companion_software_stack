@@ -25,7 +25,8 @@ public:
     /// Execute the fault response if the action has escalated.
     void execute(const FaultState& fault, MissionFSM& fsm, const FCSendFn& send_fc,
                  drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub,
-                 SharedFlightState& flight_state, uint64_t now_ns) {
+                 SharedFlightState& flight_state, uint64_t now_ns,
+                 const drone::ipc::Pose& pose = {}) {
         const auto state = fsm.state();
         // LAND owns the flight-controller mode while descending, even if Comms
         // is still retrying the request. An automatic RTL must not replace it.
@@ -36,7 +37,13 @@ public:
                                 state != MissionState::RTL && state != MissionState::LAND &&
                                 state != MissionState::EMERGENCY;
         const bool enter_comms_loiter = comms_hold && state != MissionState::LOITER;
-        if ((!enter_comms_loiter && fault.recommended_action <= last_fault_action_) ||
+        const bool monitor_loiter =
+            fault.recommended_action == FaultAction::LOITER &&
+            (fault.active_faults & FAULT_SYSTEM_MONITOR_LOST) &&
+            (state == MissionState::TAKEOFF || state == MissionState::SURVEY ||
+             state == MissionState::NAVIGATE || state == MissionState::NAVIGATE_UNSTUCK);
+        if ((!enter_comms_loiter && !monitor_loiter &&
+             fault.recommended_action <= last_fault_action_) ||
             fault.recommended_action <= FaultAction::NONE || state == MissionState::IDLE ||
             state == MissionState::PREFLIGHT) {
             return;
@@ -59,6 +66,11 @@ public:
                 break;
             case FaultAction::LOITER:
                 if (comms_hold) {
+                    fsm.on_loiter();
+                    fsm.set_fault_triggered(true);
+                } else if (monitor_loiter) {
+                    flight_state.loiter_hold.reset();
+                    flight_state.publish_loiter_hold(traj_pub, pose, 0);
                     fsm.on_loiter();
                     fsm.set_fault_triggered(true);
                 } else if (fsm.state() == MissionState::TAKEOFF ||

@@ -606,6 +606,8 @@ failure handler writes `drone_service_failed unit=<name>` to the journal.
 Ordinary failed attempts use the existing restart policy. The planner raises
 `FAULT_SYSTEM_MONITOR_LOST` and requests LOITER if reports stop while a
 mission is airborne. The timeout is three configured monitor periods.
+If the planner is backing off a stuck waypoint, the fault ends the
+backoff and holds the current position and heading.
 
 On planner startup, the first fresh flight-controller state determines whether
 the planner enters preflight. If the controller is already armed, the planner
