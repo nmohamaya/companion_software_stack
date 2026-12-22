@@ -653,7 +653,7 @@ struct ProcessHealthEntry {
     uint64_t last_seen_ns = 0;      // Timestamp of last liveliness event
 };
 
-enum class ThreadHealthState : uint8_t { HEALTHY, DEGRADED, CRITICAL, STALE, STARTING };
+enum class ThreadHealthState : uint8_t { HEALTHY, DEGRADED, CRITICAL, STALE, STARTING, UNKNOWN };
 
 struct ProcessThreadFault {
     char              thread[32] = {};

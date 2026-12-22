@@ -1,5 +1,6 @@
 // tests/test_fault_manager.cpp
 // Unit tests for FaultManager graceful-degradation engine.
+#include "ipc/raw_serializer.h"
 #include "monitor/systemd_failures.h"
 #include "planner/fault_manager.h"
 
@@ -161,6 +162,26 @@ TEST(FaultManagerTest, StartupWorkerLossClearsBeforeFlightButLatchesInFlight) {
     airborne                      = mgr.evaluate(health, fc, now, now, 2, true);
     EXPECT_EQ(airborne.active_faults, FAULT_NONE);
     EXPECT_EQ(airborne.recommended_action, FaultAction::RTL);
+}
+
+TEST(FaultManagerTest, LegacyProcessLivenessDoesNotEstablishWorkerReadiness) {
+    using drone::ipc::RawSerializer;
+    FaultManager mgr(default_cfg());
+    auto         health = make_healthy();
+    add_process(health, "comms", true);
+    add_process(health, "slam_vio_nav", true);
+    const auto   bytes = RawSerializer<SystemHealth>{}.serialize(health);
+    SystemHealth legacy{};
+    ASSERT_TRUE(RawSerializer<SystemHealth>{}.deserialize(
+        bytes.data(), drone::ipc::kLegacySystemHealthSize, legacy));
+    const auto now = health.timestamp_ns;
+    const auto fc  = make_fc_ok();
+    EXPECT_EQ(mgr.evaluate(legacy, fc, now, now).recommended_action, FaultAction::NONE);
+    EXPECT_FALSE(mgr.critical_workers_ready(now));
+
+    ++health.timestamp_ns;
+    EXPECT_EQ(mgr.evaluate(health, fc, now + 1, now + 1).recommended_action, FaultAction::NONE);
+    EXPECT_TRUE(mgr.critical_workers_ready(now + 1));
 }
 
 // ═══════════════════════════════════════════════════════════

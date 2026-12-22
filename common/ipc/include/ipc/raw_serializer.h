@@ -30,7 +30,9 @@ template<typename T>
     if (size != sizeof(T)) {
         if constexpr (std::is_same_v<T, SystemHealth>) {
             if (size != kLegacySystemHealthSize) return false;
-            for (auto& fault : out.thread_faults) fault = ProcessThreadFault{};
+            // Legacy records contain process liveness only. They are replayable
+            // but supply no evidence that the critical workers are ready.
+            for (auto& fault : out.thread_faults) fault = {{}, ThreadHealthState::UNKNOWN};
         } else {
             return false;
         }

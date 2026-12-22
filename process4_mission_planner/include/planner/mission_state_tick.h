@@ -260,7 +260,7 @@ public:
         // MissionState values the moment they're added (CLAUDE.md safety rule).
         switch (fsm.state()) {
             case MissionState::PREFLIGHT: tick_preflight(fsm, fc_state, send_fc, preflight); break;
-            case MissionState::TAKEOFF: tick_takeoff(fsm, pose, fc_state, send_fc); break;
+            case MissionState::TAKEOFF: tick_takeoff(fsm, fc_state); break;
             case MissionState::SURVEY:
                 tick_survey(fsm, pose, objects, grid_planner, traj_pub);
                 break;
@@ -314,7 +314,6 @@ private:
     SharedFlightState flight_state_;
 
     // Tracking variables
-    bool     takeoff_sent_     = false;
     float    home_x_           = 0.0f;
     float    home_y_           = 0.0f;
     float    home_z_           = 0.0f;
@@ -332,7 +331,7 @@ private:
     static constexpr uint64_t kFCStateFreshnessNs  = 3'000'000'000;
     uint64_t                  startup_ns_          = drone::util::get_clock().now_ns();
     bool                      awaiting_startup_fc_ = true;
-    std::optional<uint64_t>   last_fresh_preflight_ns_;
+    std::optional<uint64_t>   last_preflight_fc_stamp_;
 
     // Issue #716 + #740 — PREFLIGHT timing state.  All three throttles below
     // share a single clock domain (`drone::util::get_clock().now_ns()`) so
@@ -469,7 +468,7 @@ private:
     void reset_preflight_timer() {
         preflight_held_since_ns_    = 0;
         preflight_last_warn_log_ns_ = 0;
-        last_fresh_preflight_ns_.reset();
+        last_preflight_fc_stamp_.reset();
     }
 
     // ── PREFLIGHT: wait for FC readiness, then ARM (retry on configurable
@@ -589,18 +588,25 @@ private:
             }
         }
 
-        // A brief gap between FC observations pauses preflight. A sustained gap,
-        // an explicit disconnect, or loss of system readiness invalidates the window.
-        const bool observation_gap = last_fresh_preflight_ns_ &&
-                                     (now_ns < *last_fresh_preflight_ns_ ||
-                                      now_ns - *last_fresh_preflight_ns_ > kFCStateFreshnessNs);
-        if (!readiness.health_ready || !fc_state.connected || observation_gap) {
+        // Zenoh can return the same sample on several ticks. Only a new
+        // producer timestamp contributes to either preflight window.
+        const auto stamp         = fc_state.timestamp_ns;
+        const bool clock_rewound = last_preflight_fc_stamp_ && now_ns < *last_preflight_fc_stamp_;
+        if (clock_rewound) last_preflight_fc_stamp_.reset();
+        const bool fresh = readiness.fc_state_fresh && fc_state.connected && stamp != 0 &&
+                           stamp <= now_ns;
+        const bool distinct = fresh &&
+                              (!last_preflight_fc_stamp_ || stamp > *last_preflight_fc_stamp_);
+        const bool observation_gap = last_preflight_fc_stamp_ &&
+                                     (distinct ? stamp : now_ns) - *last_preflight_fc_stamp_ >
+                                         kFCStateFreshnessNs;
+        if (!readiness.health_ready || !fc_state.connected || observation_gap || clock_rewound) {
             armable_first_seen_ns_ = 0;
             armed_settle_count_    = 0;
             layer4_eval_count_     = 0;
-            last_fresh_preflight_ns_.reset();
         }
-        if (!readiness.health_ready || !readiness.fc_state_fresh) {
+        if (distinct) last_preflight_fc_stamp_ = stamp;
+        if (!readiness.health_ready || !fresh) {
             const uint64_t wait_interval_ns =
                 static_cast<uint64_t>(std::max(0, config_.preflight_wait_log_s)) * 1'000'000'000ULL;
             if (fire_throttled(last_wait_log_time_ns_, now_ns, wait_interval_ns)) {
@@ -608,7 +614,14 @@ private:
             }
             return;
         }
-        last_fresh_preflight_ns_ = now_ns;
+        // Armed and armable telemetry can change independently of the velocity
+        // timestamp. A negative observation can invalidate a window on any poll.
+        if (fc_state.armed || !fc_state.armable) armable_first_seen_ns_ = 0;
+        if (!fc_state.armed) {
+            armed_settle_count_ = 0;
+            layer4_eval_count_  = 0;
+        }
+        if (!distinct) return;
 
         if (fc_state.armed) {
             // Issue #740 (epic #727) Layer 4 — post-ARM, pre-TAKEOFF settle
@@ -621,37 +634,11 @@ private:
             // velocity estimate proves stable for N *consecutive* FCState
             // observations.  Observation-counted (not wall-timed) → RTF-immune
             // in SITL (see StateTickConfig::takeoff_settle_observations).
-            //
-            // PR #763 review (Copilot): clear `armable_first_seen_ns_` here.
-            // The pre-ARM debounce window has served its purpose by the time
-            // we observe `armed=true`, so leaving it set leaves a stale
-            // timestamp that — if the drone disarms while still in the Layer
-            // 4 settle gate (operator intervention, mid-PREFLIGHT fault) —
-            // would fall back to the armable code below with `(now -
-            // first_seen) >= window` immediately satisfied, letting the next
-            // ARM fire on a single armable=true tick without re-debouncing.
-            // Resetting on the armed-observed edge closes that re-arm path.
-            armable_first_seen_ns_ = 0;
-
             const int settle_target = config_.takeoff_settle_observations;
             if (settle_target <= 0) {
                 // Gate disabled by config — legacy immediate takeoff.
                 DRONE_LOG_INFO("[Planner] Vehicle armed — initiating takeoff");
-                fsm.on_takeoff();
-                takeoff_sent_       = false;
-                armed_settle_count_ = 0;
-                layer4_eval_count_  = 0;  // #777 — reset eval counter on disabled-gate takeoff
-                // PR #775 review (code-quality P2.6): redundant
-                // `armable_first_seen_ns_ = 0` removed — already cleared
-                // at the top of the `if (fc_state.armed)` block (see
-                // "Copilot fix" comment ~30 lines up).
-                //
-                // Issue #718 — release on successful takeoff fires.
-                // Defence-in-depth: the outer-tick state-exit detector
-                // in `tick()` would catch the PREFLIGHT → TAKEOFF edge
-                // on the next tick, but resetting here makes the intent
-                // explicit and avoids relying on the dispatch order.
-                reset_preflight_timer();
+                begin_takeoff(fsm, send_fc);
                 return;
             }
 
@@ -718,17 +705,7 @@ private:
                     DRONE_LOG_INFO("[Planner] Armed + attitude settled ({} obs: roll={:.1f}° "
                                    "pitch={:.1f}° |v|={:.2f}m/s) — initiating takeoff",
                                    armed_settle_count_, roll_deg, pitch_deg, vel_mag);
-                    fsm.on_takeoff();
-                    takeoff_sent_       = false;
-                    armed_settle_count_ = 0;
-                    layer4_eval_count_  = 0;  // #777 — reset eval counter on settled takeoff
-                    // PR #775 review (code-quality P2.6): redundant
-                    // `armable_first_seen_ns_ = 0` removed — already
-                    // cleared at the top of the `if (fc_state.armed)`
-                    // block 50+ lines up.
-                    //
-                    // Issue #718 — release on successful Layer 4 takeoff.
-                    reset_preflight_timer();
+                    begin_takeoff(fsm, send_fc);
                     return;
                 }
                 // Still accumulating consecutive settled observations.
@@ -756,11 +733,6 @@ private:
             armed_settle_count_ = 0;
             return;
         }
-        // Not armed — clear the Layer 4 settle counter so a future arm starts
-        // a fresh consecutive-observation window (covers disarm + re-PREFLIGHT).
-        // `now_ns` captured at top of function (see PR #741 review comment).
-        armed_settle_count_ = 0;
-        layer4_eval_count_  = 0;  // #777 — reset eval counter on disarm/re-PREFLIGHT
         if (!fc_state.armable) {
             // FC preflight not yet clear (EKF2 converging, sensors warming,
             // GPS lock acquiring, etc.).  Reset the stability tracker — any
@@ -770,7 +742,6 @@ private:
             // from `last_arm_time_ns_` so the first ARM fires promptly once
             // `armable` transitions to true and stays true through the
             // stability window.
-            armable_first_seen_ns_ = 0;
             const uint64_t wait_log_interval_ns =
                 static_cast<uint64_t>(std::max(0, config_.preflight_wait_log_s)) * 1'000'000'000ULL;
             if (fire_throttled(last_wait_log_time_ns_, now_ns, wait_log_interval_ns)) {
@@ -789,8 +760,8 @@ private:
         // the window.  Guard against the unsigned-subtraction trap if the
         // clock runs backward (e.g. ScopedMockClock manual reset or
         // pathological host clock skew) by treating it as a fresh start.
-        if (armable_first_seen_ns_ == 0 || now_ns < armable_first_seen_ns_) {
-            armable_first_seen_ns_ = now_ns;
+        if (armable_first_seen_ns_ == 0) {
+            armable_first_seen_ns_ = stamp;
             if (window_ns > 0) {
                 DRONE_LOG_INFO(
                     "[Planner] FC armable=true — beginning {:.1f}s stability gate before ARM",
@@ -800,7 +771,7 @@ private:
             // window == 0: gate disabled by config — fall through and ARM
             // on this very tick (preserves legacy single-tick behaviour for
             // headless dev / unit tests that don't exercise the debounce).
-        } else if ((now_ns - armable_first_seen_ns_) < window_ns) {
+        } else if ((stamp - armable_first_seen_ns_) < window_ns) {
             // Still within stability window — defer ARM.
             return;
         }
@@ -812,7 +783,7 @@ private:
             static_cast<uint64_t>(std::max(0, config_.preflight_arm_retry_s)) * 1'000'000'000ULL;
         if (fire_throttled(last_arm_time_ns_, now_ns, retry_interval_ns)) {
             DRONE_LOG_INFO("[Planner] FC armable stable for {:.1f}s — sending ARM command",
-                           static_cast<double>(now_ns - armable_first_seen_ns_) * 1e-9);
+                           static_cast<double>(stamp - armable_first_seen_ns_) * 1e-9);
             send_fc(drone::ipc::FCCommandType::ARM, 0.0f);
         }
     }
@@ -833,14 +804,18 @@ private:
                        home_y_, home_z_);
     }
 
-    // ── TAKEOFF: send TAKEOFF, wait for altitude + home ─────────
-    void tick_takeoff(MissionFSM&                fsm, const drone::ipc::Pose& /*pose*/,
-                      const drone::ipc::FCState& fc_state, const FCSendFn& send_fc) {
-        if (!takeoff_sent_) {
-            DRONE_LOG_INFO("[Planner] Sending TAKEOFF to {:.1f}m", config_.takeoff_alt_m);
-            send_fc(drone::ipc::FCCommandType::TAKEOFF, config_.takeoff_alt_m);
-            takeoff_sent_ = true;
-        }
+    void begin_takeoff(MissionFSM& fsm, const FCSendFn& send_fc) {
+        // Publish while the same armed observation and readiness still apply.
+        DRONE_LOG_INFO("[Planner] Sending TAKEOFF to {:.1f}m", config_.takeoff_alt_m);
+        send_fc(drone::ipc::FCCommandType::TAKEOFF, config_.takeoff_alt_m);
+        fsm.on_takeoff();
+        armed_settle_count_ = 0;
+        layer4_eval_count_  = 0;
+        reset_preflight_timer();
+    }
+
+    // ── TAKEOFF: wait for altitude and a valid home ────────────
+    void tick_takeoff(MissionFSM& fsm, const drone::ipc::FCState& fc_state) {
         if (fc_state.rel_alt >= config_.takeoff_alt_m * 0.9f) {
             if (!home_recorded_) {
                 if (!home_warn_logged_) {

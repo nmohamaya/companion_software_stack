@@ -204,6 +204,8 @@ int main(int argc, char* argv[]) {
     auto fc_sub = ctx.bus.subscribe_optional<drone::ipc::FCState>(drone::ipc::topics::FC_STATE);
 
     using namespace drone::ipc::topics;
+    const bool slam_passthrough = ctx.cfg.get<std::string>(drone::cfg_key::slam::POSE_SOURCE,
+                                                           "vio") == "cosys_ground_truth";
     const std::pair<const char*, const char*> thread_health_topics[] = {
         {"video_capture", THREAD_HEALTH_VIDEO_CAPTURE},
         {"perception", THREAD_HEALTH_PERCEPTION},
@@ -378,7 +380,8 @@ int main(int argc, char* argv[]) {
                 drone::ipc::ThreadHealth report{};
                 if (sub->second) sub->second->receive(report);
                 thread_fault = drone::monitor::describe_thread_health(
-                    report, name, state.last_seen_ns, drone::util::get_clock().now_ns());
+                    report, name, state.last_seen_ns, drone::util::get_clock().now_ns(),
+                    slam_passthrough);
             }
             degraded_threads |= thread_fault.state != ThreadHealthState::HEALTHY;
             if (health.num_processes < drone::ipc::kMaxTrackedProcesses) {
