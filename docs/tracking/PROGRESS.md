@@ -4429,3 +4429,17 @@ last valid pose at its existing cadence and preserves its source timestamp.
 
 `pose_handoff.h` defines both handoffs. The VIO tests cover initialization,
 repeated reads, and consistency under concurrent writes.
+
+## December 2026 — SITL validation
+
+### 2026-12-22 — Scenario 02 preflight investigation (Issue #844)
+
+PX4 reported preflight ready and MAVSDK reported aggregate health OK. In the
+isolated default-peer run, the planner stayed in IDLE. Explicit loopback Zenoh
+routing delivered fresh FC state and allowed arming. A transient worker-health
+fault from startup then sent the planner to LOITER before PX4 left the ground.
+Issue #863 tracks that startup fault.
+
+A controlled run started the monitor after valid FC battery telemetry arrived.
+PX4 recorded takeoff and the planner reached NAVIGATE. The mission stalled
+before the first waypoint. The Scenario 02 check now uses the PX4 takeoff event.
