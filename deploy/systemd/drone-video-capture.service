@@ -11,11 +11,15 @@ Description=Drone Video Capture (P1)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
 After=network-online.target
+OnFailure=drone-service-failure@%n.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 
 [Service]
 Type=notify
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/rm -f /run/drone-service-failures/%n
 NotifyAccess=main
 ExecStart=/opt/drone/bin/video_capture --config /etc/drone/config.json --json-logs
 # Requeue the stereo and camera consumers after READY=1.

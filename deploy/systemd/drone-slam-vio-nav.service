@@ -11,11 +11,15 @@ PartOf=drone-stack.target
 ConditionPathExists=!/etc/drone/disabled/drone-slam-vio-nav.service
 After=network-online.target drone-video-capture.service
 BindsTo=drone-video-capture.service
+OnFailure=drone-service-failure@%n.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 
 [Service]
 Type=notify
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/rm -f /run/drone-service-failures/%n
 NotifyAccess=main
 ExecStart=/opt/drone/bin/slam_vio_nav --config /etc/drone/config.json --json-logs
 # Clear stale pose consumers by starting them again after READY=1.

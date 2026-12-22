@@ -55,6 +55,7 @@ done
 
 # ── Remove unit files ────────────────────────────────────────
 echo "[2/3] Removing unit files..."
+UNITS+=(drone-service-failure@.service)
 for unit in "${UNITS[@]}"; do
     if [[ -f "${SYSTEMD_DIR}/${unit}" ]]; then
         rm -f "${SYSTEMD_DIR}/${unit}"

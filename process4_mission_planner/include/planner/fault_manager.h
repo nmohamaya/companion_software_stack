@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 
 namespace drone::planner {
@@ -46,6 +47,7 @@ inline constexpr auto FAULT_VIO_DEGRADED         = FaultType::FAULT_VIO_DEGRADED
 inline constexpr auto FAULT_VIO_LOST             = FaultType::FAULT_VIO_LOST;
 inline constexpr auto FAULT_FC_PREFLIGHT_TIMEOUT = FaultType::FAULT_FC_PREFLIGHT_TIMEOUT;
 inline constexpr auto FAULT_PLANNER_STALL        = FaultType::FAULT_PLANNER_STALL;
+inline constexpr auto FAULT_SYSTEM_MONITOR_LOST  = FaultType::FAULT_SYSTEM_MONITOR_LOST;
 using drone::ipc::to_uint;
 
 // ═══════════════════════════════════════════════════════════
@@ -62,7 +64,8 @@ struct FaultState {
 // ═══════════════════════════════════════════════════════════
 struct FaultConfig {
     // Pose staleness
-    uint64_t pose_stale_timeout_ns = 500'000'000ULL;  // 500 ms
+    uint64_t pose_stale_timeout_ns    = 500'000'000ULL;    // 500 ms
+    uint64_t system_health_timeout_ns = 3'000'000'000ULL;  // three monitor periods
 
     // Battery — three-tier progressive escalation
     float battery_warn_percent = 30.0f;  // → WARN (alert GCS, continue)
@@ -110,6 +113,9 @@ public:
             static_cast<uint64_t>(
                 std::max(0, cfg.template get<int>(fk::POSE_STALE_TIMEOUT_MS, 500))) *
             1'000'000ULL;
+        const int monitor_rate =
+            std::max(1, cfg.template get<int>(drone::cfg_key::system_monitor::UPDATE_RATE_HZ, 1));
+        config_.system_health_timeout_ns = 3'000'000ULL * std::max(1, 1000 / monitor_rate);
 
         config_.battery_warn_percent = cfg.template get<float>(fk::BATTERY_WARN_PERCENT, 30.0f);
         config_.battery_rtl_percent  = cfg.template get<float>(fk::BATTERY_RTL_PERCENT, 20.0f);
@@ -160,11 +166,24 @@ public:
     /// @param pose_timestamp_ns  Timestamp from the last received Pose.
     /// @param now_ns           Current monotonic time (steady_clock).
     /// @return FaultState with recommended action and active fault bitmask.
-    [[nodiscard]] FaultState evaluate(const drone::ipc::SystemHealth& health,
+    [[nodiscard]] FaultState evaluate(const drone::ipc::SystemHealth& reported_health,
                                       const drone::ipc::FCState&      fc_state,
                                       uint64_t pose_timestamp_ns, uint64_t now_ns,
-                                      uint32_t pose_quality = 2) {
+                                      uint32_t pose_quality          = 2,
+                                      bool     require_system_health = false) {
         FaultState result;
+        update_system_health(reported_health, now_ns);
+        const bool monitor_lost = system_health_expired(now_ns, require_system_health);
+        const drone::ipc::SystemHealth unavailable_health{};
+        const auto&                    health = latest_system_health_ &&
+                                     now_ns - latest_system_health_->timestamp_ns <=
+                                         config_.system_health_timeout_ns
+                                                    ? *latest_system_health_
+                                                    : unavailable_health;
+        if (monitor_lost) {
+            result.active_faults |= FAULT_SYSTEM_MONITOR_LOST;
+            escalate(result, FaultAction::LOITER, "system monitor health reports lost");
+        }
 
         // ── 1. Critical process death (comms / SLAM) ────────
         if (health.critical_failure) {
@@ -322,6 +341,7 @@ public:
     /// the trade-off is visible if a future change wants IPC-level
     /// fault persistence (e.g. P7-backed sticky fault store).
     void reset() {
+        system_health_reference_ns_.reset();
         high_water_mark_       = FaultAction::NONE;
         high_water_reason_     = "nominal";
         loiter_start_ns_       = 0;
@@ -378,14 +398,45 @@ public:
 private:
     static constexpr int kVioDebounceCount = 3;
 
-    FaultConfig config_;
-    FaultAction high_water_mark_       = FaultAction::NONE;
-    const char* high_water_reason_     = "nominal";
-    uint64_t    loiter_start_ns_       = 0;
-    bool        geofence_violated_     = false;
-    int         vio_low_quality_count_ = 0;
-    bool        preflight_timeout_     = false;  // Issue #718
-    bool        planner_stall_         = false;  // Issues #718 / #765
+    FaultConfig                             config_;
+    FaultAction                             high_water_mark_       = FaultAction::NONE;
+    const char*                             high_water_reason_     = "nominal";
+    uint64_t                                loiter_start_ns_       = 0;
+    bool                                    geofence_violated_     = false;
+    int                                     vio_low_quality_count_ = 0;
+    bool                                    preflight_timeout_     = false;  // Issue #718
+    bool                                    planner_stall_         = false;  // Issues #718 / #765
+    std::optional<uint64_t>                 system_health_reference_ns_;
+    std::optional<drone::ipc::SystemHealth> latest_system_health_;
+
+    void update_system_health(const drone::ipc::SystemHealth& report, uint64_t now_ns) {
+        if (latest_system_health_ && latest_system_health_->timestamp_ns > now_ns) {
+            latest_system_health_.reset();
+        }
+        const auto timestamp = report.timestamp_ns;
+        if (timestamp == 0 || timestamp > now_ns ||
+            now_ns - timestamp > config_.system_health_timeout_ns ||
+            (latest_system_health_ && timestamp <= latest_system_health_->timestamp_ns) ||
+            !report.validate()) {
+            return;
+        }
+        latest_system_health_ = report;
+    }
+
+    bool system_health_expired(uint64_t now_ns, bool required) {
+        if (!required) {
+            system_health_reference_ns_.reset();
+            return false;
+        }
+        const auto timestamp_ns = latest_system_health_ ? latest_system_health_->timestamp_ns
+                                                        : now_ns;
+        if (!system_health_reference_ns_ || now_ns < *system_health_reference_ns_) {
+            system_health_reference_ns_ = timestamp_ns;
+        } else if (latest_system_health_) {
+            *system_health_reference_ns_ = std::max(*system_health_reference_ns_, timestamp_ns);
+        }
+        return now_ns - *system_health_reference_ns_ > config_.system_health_timeout_ns;
+    }
 
     /// Escalate to a higher action (no-op if target is lower/equal).
     static void escalate(FaultState& state, FaultAction target, const char* reason) {

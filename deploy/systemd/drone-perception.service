@@ -10,11 +10,15 @@ PartOf=drone-stack.target
 ConditionPathExists=!/etc/drone/disabled/drone-perception.service
 After=network-online.target drone-video-capture.service drone-slam-vio-nav.service
 BindsTo=drone-video-capture.service drone-slam-vio-nav.service
+OnFailure=drone-service-failure@%n.service
 StartLimitBurst=5
 StartLimitIntervalSec=30s
 
 [Service]
 Type=notify
+RuntimeDirectory=drone-service-failures
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/rm -f /run/drone-service-failures/%n
 NotifyAccess=main
 ExecStart=/opt/drone/bin/perception --config /etc/drone/config.json --json-logs
 Restart=on-failure

@@ -13,6 +13,7 @@ unit_source="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/deploy/system
 workers=(video-capture perception slam-vio-nav comms mission-planner payload-manager system-monitor)
 prefix="drone-recovery-test-$$-"
 target="${prefix}stack.target"
+failure_template="${prefix}service-failure@.service"
 fixture="$(mktemp -d /run/drone-recovery-test.XXXXXX)"
 units=()
 installed=()
@@ -23,7 +24,9 @@ for worker in "${workers[@]}"; do units+=("${prefix}${worker}.service"); done
 cleanup() {
     systemctl stop "$target" "${units[@]}" 2>/dev/null || true
     if (( ${#installed[@]} )); then rm -f -- "${installed[@]}"; fi
-    rm -f -- "$fixture/worker.py" "$fixture/drone-perception.service"
+    rm -f -- "$fixture/worker.py" "$fixture/drone-perception.service" "$fixture/perception-crash" \
+        "$fixture/failed/${prefix}perception.service"
+    rmdir -- "$fixture/failed"
     rmdir -- "$fixture"
     systemctl daemon-reload
 }
@@ -33,6 +36,10 @@ cat > "$fixture/worker.py" <<'PY'
 import os
 import socket
 import time
+
+crash_file = os.environ.get("TEST_CRASH_FILE")
+if crash_file and os.path.exists(crash_file):
+    raise SystemExit(42)
 
 address = os.environ["NOTIFY_SOCKET"]
 if address.startswith("@"):
@@ -46,17 +53,32 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
         time.sleep(0.25)
 PY
 
+installed+=("/run/systemd/system/$failure_template")
+mkdir "$fixture/failed"
+sed -e "s|/run/drone-service-failures|$fixture/failed|g" \
+    -e '/^RuntimeDirectory/d' -e '/^ProtectSystem=/d' \
+    "$unit_source/drone-service-failure@.service" > "/run/systemd/system/$failure_template"
+
 for unit in "${units[@]}" "$target"; do
     original="drone-${unit#"$prefix"}"
     destination="/run/systemd/system/$unit"
     installed+=("$destination")
     sed -E \
         -e "s/(^|[ =])drone-([a-z-]+\.(service|target))/\1${prefix}\2/g" \
+        -e "s|^OnFailure=drone-service-failure@|OnFailure=${prefix}service-failure@|" \
         -e "s|^ExecStart=.*|ExecStart=/usr/bin/python3 $fixture/worker.py|" \
         -e "s|^ConditionPathExists=!/etc/drone/disabled/|ConditionPathExists=!$fixture/|" \
+        -e "s|/run/drone-service-failures|$fixture/failed|g" \
+        -e '/^RuntimeDirectory/d' \
         -e '/^(SupplementaryGroups|ReadWritePaths|PrivateTmp|ProtectSystem|CPUQuota|MemoryMax)=/d' \
         "$unit_source/$original" > "$destination"
 done
+
+cat >> "/run/systemd/system/${prefix}perception.service" <<EOF
+
+[Service]
+Environment=TEST_CRASH_FILE=$fixture/perception-crash
+EOF
 
 systemctl daemon-reload
 SYSTEMD_LOG_LEVEL=err systemd-analyze verify "$target" "${units[@]}"
@@ -199,5 +221,43 @@ if systemctl is-active --quiet "${prefix}mission-planner.service" "${prefix}payl
     ((failures += 1))
 else
     echo "PASS standalone comms start"
+fi
+
+# Fail before readiness on every attempt. The terminal marker must exist
+# even though this generation never starts its normal health publishing.
+systemctl stop "$target" "${units[@]}"
+touch "$fixture/perception-crash"
+systemctl start "$target"
+deadline=$((SECONDS + 18))
+failure_unit="${prefix}service-failure@${prefix}perception.service.service"
+failed_worker="${prefix}perception.service"
+while (( SECONDS < deadline )); do
+    if systemctl is-failed --quiet "$failed_worker" &&
+        [[ -f "$fixture/failed/$failed_worker" ]] &&
+        journalctl -u "$failed_worker" -o cat --no-pager |
+            grep -F 'Start request repeated too quickly' >/dev/null &&
+        journalctl -u "$failure_unit" -o cat --no-pager |
+            grep -Fx "drone_service_failed unit=$failed_worker" >/dev/null; then
+        break
+    fi
+    sleep .1
+done
+if (( SECONDS >= deadline )) || ! systemctl is-active --quiet "${prefix}mission-planner.service"; then
+    echo "FAIL start-limit event missing or planner stopped."
+    systemctl show -p ActiveState -p Result -p NRestarts "$failed_worker"
+    journalctl -u "$failed_worker" -u "$failure_unit" -n 25 -o cat --no-pager
+    ((failures += 1))
+else
+    echo "PASS terminal perception restart failure was reported while the planner stayed active"
+fi
+
+rm -- "$fixture/perception-crash"
+systemctl reset-failed "$failed_worker"
+systemctl start "$failed_worker"
+if [[ -f "$fixture/failed/$failed_worker" ]]; then
+    echo "FAIL restarting perception left its terminal failure marker."
+    ((failures += 1))
+else
+    echo "PASS restarting perception cleared its terminal failure marker"
 fi
 exit "$((failures != 0))"

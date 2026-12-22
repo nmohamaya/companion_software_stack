@@ -584,7 +584,8 @@ bash deploy/install_dependencies.sh --all
    verifies that all seven return to active, and checks which instances
    restarted. It also checks a clean system-monitor exit, an explicit comms
    restart, a perception opt-out across SLAM and stack restart, and shutdown
-   through the target.
+   through the target. It exhausts the perception restart budget and checks
+   that the terminal failure is reported while the planner remains active.
 
 2. Before deploying to a vehicle, run a smoke test with the companion binaries
    and the deployment configuration on a bench with the flight controller
@@ -599,6 +600,17 @@ bash deploy/install_dependencies.sh --all
    Confirm all seven workers are active again. Check the journal and the
    [restart table in ADR-004](../adr/ADR-004-process-thread-watchdog-architecture.md#25-layer-3--os-supervisor-issue-83)
    to verify which workers restarted.
+
+When a unit enters the failed state after exhausting its start limit, its
+failure handler writes `drone_service_failed unit=<name>` to the journal.
+It also records the unit under `/run/drone-service-failures/` so the system
+monitor can report a failed worker even when it never declared liveliness.
+A new start clears that unit's marker. The monitor honors consumer opt-outs.
+Ordinary failed attempts use the existing restart policy. The planner raises
+`FAULT_SYSTEM_MONITOR_LOST` and requests LOITER if reports stop while a
+mission is airborne. The timeout is three configured monitor periods.
+If the planner is backing off a stuck waypoint, the fault ends the
+backoff and holds the current position and heading.
 
 On planner startup, the first fresh flight-controller state determines whether
 the planner enters preflight. If the controller is already armed, the planner
