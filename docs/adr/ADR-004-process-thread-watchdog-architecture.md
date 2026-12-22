@@ -429,6 +429,9 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
   from `ExecStartPost=` after `READY=1` when the stack target is active.
   The asynchronous start lets systemd finish the producer's startup before
   starting its consumers. `--job-mode=fail` preserves an overlapping stop job.
+- A marker under `/etc/drone/disabled/` named after a consumer unit keeps
+  that unit stopped across later restarts. On startup the mission planner
+  waits for fresh FC state and stays idle if the FC is already armed.
 - P7 uses `Type=notify` and sends `WATCHDOG=1` from its health loop.
   It runs in monitor-only mode, reporting liveliness and publishing
   `SystemHealth`.

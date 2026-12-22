@@ -7,6 +7,7 @@
 Description=Drone Perception (P2)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
+ConditionPathExists=!/etc/drone/disabled/drone-perception.service
 After=network-online.target drone-video-capture.service drone-slam-vio-nav.service
 BindsTo=drone-video-capture.service drone-slam-vio-nav.service
 StartLimitBurst=5

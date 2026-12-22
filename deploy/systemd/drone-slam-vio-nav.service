@@ -8,6 +8,7 @@
 Description=Drone SLAM/VIO/Nav (P3)
 Documentation=https://github.com/nmohamaya/companion_software_stack
 PartOf=drone-stack.target
+ConditionPathExists=!/etc/drone/disabled/drone-slam-vio-nav.service
 After=network-online.target drone-video-capture.service
 BindsTo=drone-video-capture.service
 StartLimitBurst=5

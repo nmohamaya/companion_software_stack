@@ -194,8 +194,6 @@ int main(int argc, char* argv[]) {
             {0.0f, 0.0f, 5.0f, -1.57f, 2.0f, 3.0f, false},
         });
     }
-    fsm.on_arm();  // IDLE → PREFLIGHT
-
     // ── Create path planner and obstacle avoider strategies ──
     const float takeoff_alt =
         ctx.cfg.get<float>(drone::cfg_key::mission_planner::TAKEOFF_ALTITUDE_M, 10.0f);
@@ -1080,6 +1078,7 @@ int main(int argc, char* argv[]) {
         // meaningless.  Other steady_clock::now() callsites in this file are
         // tracked by the bulk-migration sweep (clock-modernisation epic #766).
         auto now_ns = drone::util::get_clock().now_ns();
+        state_tick.start_if_disarmed(fsm, fc_state, now_ns);
 
         // ── 2. Pose staleness check (SAFETY CRITICAL, inline) ──
         if (pose.timestamp_ns > 0 && (now_ns - pose.timestamp_ns) > kPoseStaleThresholdNs) {

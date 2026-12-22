@@ -23,7 +23,7 @@ for worker in "${workers[@]}"; do units+=("${prefix}${worker}.service"); done
 cleanup() {
     systemctl stop "$target" "${units[@]}" 2>/dev/null || true
     if (( ${#installed[@]} )); then rm -f -- "${installed[@]}"; fi
-    rm -f -- "$fixture/worker.py"
+    rm -f -- "$fixture/worker.py" "$fixture/drone-perception.service"
     rmdir -- "$fixture"
     systemctl daemon-reload
 }
@@ -53,6 +53,7 @@ for unit in "${units[@]}" "$target"; do
     sed -E \
         -e "s/(^|[ =])drone-([a-z-]+\.(service|target))/\1${prefix}\2/g" \
         -e "s|^ExecStart=.*|ExecStart=/usr/bin/python3 $fixture/worker.py|" \
+        -e "s|^ConditionPathExists=!/etc/drone/disabled/|ConditionPathExists=!$fixture/|" \
         -e '/^(SupplementaryGroups|ReadWritePaths|PrivateTmp|ProtectSystem|CPUQuota|MemoryMax)=/d' \
         "$unit_source/$original" > "$destination"
 done
@@ -134,9 +135,8 @@ check_recovery system-monitor SIGTERM system-monitor || ((failures += 1))
 
 check_recovery comms restart comms mission-planner payload-manager || ((failures += 1))
 
-# An operator can stop a consumer without its producers bringing it back.
+# Stopping a consumer leaves its producers running.
 systemctl stop "${prefix}perception.service"
-sleep 3
 if systemctl is-active --quiet "${prefix}perception.service" ||
     ! systemctl is-active --quiet "${prefix}slam-vio-nav.service"; then
     echo "FAIL stopping perception affected its producer or perception returned."
@@ -145,8 +145,33 @@ else
     echo "PASS explicit perception stop"
 fi
 
+# A persistent opt-out survives a later producer restart and a stack start.
+touch "$fixture/drone-perception.service"
+systemctl restart "${prefix}slam-vio-nav.service"
+deadline=$((SECONDS + 9))
+until systemctl is-active --quiet "${prefix}mission-planner.service" ||
+    (( SECONDS >= deadline )); do sleep 0.1; done
+if systemctl is-active --quiet "${prefix}perception.service" ||
+    ! systemctl is-active --quiet "${prefix}mission-planner.service"; then
+    echo "FAIL opted-out perception returned after SLAM recovery or planner stayed down."
+    ((failures += 1))
+else
+    systemctl restart "$target"
+    if systemctl is-active --quiet "${prefix}perception.service"; then
+        echo "FAIL opted-out perception returned after stack restart."
+        ((failures += 1))
+    else
+        echo "PASS opted-out perception stayed down across SLAM and stack restart"
+    fi
+fi
+
 # Stop the stack while a producer has an automatic restart scheduled.
+rm -- "$fixture/drone-perception.service"
 systemctl start "${prefix}perception.service"
+if ! systemctl is-active --quiet "${prefix}perception.service"; then
+    echo "FAIL perception did not start after clearing the opt-out."
+    ((failures += 1))
+fi
 systemctl kill --kill-who=main --signal=SIGKILL "${prefix}comms.service"
 deadline=$((SECONDS + 4))
 while [[ $(systemctl show -p SubState --value "${prefix}comms.service") != auto-restart ]]; do

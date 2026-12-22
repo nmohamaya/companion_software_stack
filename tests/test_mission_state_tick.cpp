@@ -105,14 +105,84 @@ protected:
     std::unique_ptr<IObstacleAvoider> avoider_ =
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
-    void do_tick(const Pose& pose, const FCState& fc_state) {
+    void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick) {
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
 
-        state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                        traj_pub, payload_pub, send_fc, 0, diag);
+        tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
+                  traj_pub, payload_pub, send_fc, 0, diag);
     }
+
+    void do_tick(const Pose& pose, const FCState& fc_state) { do_tick(pose, fc_state, state_tick); }
 };
+
+TEST_F(MissionStateTickTest, ColdStartWaitsForFreshDisarmedFCState) {
+    drone::util::ScopedMockClock clock;
+    MissionStateTick             tick(config);
+    fsm.on_landed();
+    const auto pose = make_pose(0, 0, 0);
+
+    auto fc = make_fc(false, 0);
+    tick.start_if_disarmed(fsm, {}, clock.mock().now_ns());
+    tick.start_if_disarmed(fsm, fc, clock.mock().now_ns());  // before startup
+    do_tick(pose, fc, tick);
+    EXPECT_EQ(fsm.state(), MissionState::IDLE);
+    EXPECT_TRUE(fc_calls.empty());
+
+    fc.timestamp_ns = clock.mock().now_ns();
+    fc.connected    = false;
+    tick.start_if_disarmed(fsm, fc, clock.mock().now_ns());
+    EXPECT_EQ(fsm.state(), MissionState::IDLE);
+
+    fc.connected = true;
+    clock.mock().advance_s(4);
+    tick.start_if_disarmed(fsm, fc, clock.mock().now_ns());  // stale
+    EXPECT_EQ(fsm.state(), MissionState::IDLE);
+
+    fc.timestamp_ns = clock.mock().now_ns();
+    tick.start_if_disarmed(fsm, fc, clock.mock().now_ns());
+    do_tick(pose, fc, tick);
+    EXPECT_EQ(fsm.state(), MissionState::PREFLIGHT);
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls[0].cmd, FCCommandType::ARM);
+}
+
+TEST_F(MissionStateTickTest, ArmedRecoverySkipsBothTakeoffAndPreflightTimeout) {
+    drone::util::ScopedMockClock clock;
+    auto                         recovery_config = config;
+    recovery_config.takeoff_settle_observations  = 30;
+    const auto pose                              = make_pose(0, 0, 12);
+
+    for (const float speed : {0.0f, 1.0f}) {
+        SCOPED_TRACE(speed);
+        MissionStateTick tick(recovery_config);
+        fsm.on_landed();
+        auto fc = make_fc(true, 12);
+        fc.vx   = speed;
+        // More than 30 distinct settled observations, then beyond the
+        // 60-second preflight timeout, for both settled and unsettled FCs.
+        for (int i = 0; i < 32; ++i) {
+            clock.mock().advance_ms(100);
+            fc.timestamp_ns = clock.mock().now_ns();
+            tick.start_if_disarmed(fsm, fc, fc.timestamp_ns);
+            do_tick(pose, fc, tick);
+        }
+        clock.mock().advance_s(61);
+        fc.timestamp_ns = clock.mock().now_ns();
+        tick.start_if_disarmed(fsm, fc, fc.timestamp_ns);
+        do_tick(pose, fc, tick);
+        EXPECT_EQ(fsm.state(), MissionState::IDLE);
+        EXPECT_TRUE(fc_calls.empty());  // no TAKEOFF or DISARM during recovery
+        EXPECT_FALSE(tick.consume_preflight_timeout_event());
+
+        fc.armed   = false;
+        fc.rel_alt = 0.0f;
+        tick.start_if_disarmed(fsm, fc, fc.timestamp_ns);
+        do_tick(pose, fc, tick);
+        EXPECT_EQ(fsm.state(), MissionState::IDLE);
+        EXPECT_TRUE(fc_calls.empty());  // no implicit relaunch after landing
+    }
+}
 
 // ═══════════════════════════════════════════════════════════
 // PREFLIGHT: ARM retry

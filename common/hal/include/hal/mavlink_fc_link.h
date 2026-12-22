@@ -137,6 +137,7 @@ public:
         {
             std::lock_guard<std::mutex> st_lock(state_mtx_);
             cached_state_ = FCState{};
+            armed_update_ = {};
         }
         offboard_active_.store(false, std::memory_order_release);
 
@@ -294,7 +295,14 @@ public:
 
     FCState receive_state() override {
         std::lock_guard<std::mutex> lock(state_mtx_);
-        return cached_state_;
+        auto                        state = cached_state_;
+        // Velocity may arrive before the first heartbeat reports armed state.
+        // Mark the snapshot unavailable until both sources have arrived.
+        if (armed_update_ == std::chrono::steady_clock::time_point{} ||
+            std::chrono::steady_clock::now() - armed_update_ > std::chrono::seconds(3)) {
+            state.timestamp_ns = 0;
+        }
+        return state;
     }
 
     std::string name() const override { return "MavlinkFCLink"; }
@@ -326,6 +334,7 @@ private:
         telemetry_->subscribe_armed([this](bool armed) {
             std::lock_guard<std::mutex> lock(state_mtx_);
             cached_state_.armed = armed;
+            armed_update_       = std::chrono::steady_clock::now();
         });
 
         // Issue #716 — preflight readiness.  PX4 reports this true once EKF2
@@ -447,9 +456,10 @@ private:
     }
 
     // ── Members ────────────────────────────────────────────
-    mutable std::mutex conn_mtx_;        ///< Guards connection lifecycle
-    std::mutex         state_mtx_;       ///< Guards cached_state_
-    FCState            cached_state_{};  ///< Latest telemetry snapshot
+    mutable std::mutex                    conn_mtx_;        ///< Guards connection lifecycle
+    std::mutex                            state_mtx_;       ///< Guards cached_state_
+    FCState                               cached_state_{};  ///< Latest telemetry snapshot
+    std::chrono::steady_clock::time_point armed_update_{};
 
     std::unique_ptr<mavsdk::Mavsdk>    mavsdk_;
     std::shared_ptr<mavsdk::System>    system_;

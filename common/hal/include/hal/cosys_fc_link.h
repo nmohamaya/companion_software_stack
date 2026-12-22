@@ -174,7 +174,8 @@ public:
 
         {
             std::lock_guard<std::mutex> st_lock(state_mtx_);
-            cached_state_ = FCState{};
+            cached_state_       = FCState{};
+            armed_by_companion_ = false;
         }
         // Clear the send_mode override so a subsequent open() starts fresh.
         requested_mode_.store(UINT8_MAX, std::memory_order_release);
@@ -253,6 +254,7 @@ public:
         {
             std::lock_guard<std::mutex> st_lock(state_mtx_);
             cached_state_.armed = arm;
+            armed_by_companion_ = arm;
         }
         DRONE_LOG_INFO("[CosysFCLink] {} successful", arm ? "Armed" : "Disarmed");
         return true;
@@ -457,9 +459,10 @@ private:
 
                 {
                     std::lock_guard<std::mutex> lock(state_mtx_);
-                    // Preserve armed state set by send_arm() / last poll so it
-                    // is not clobbered when SimpleFlight does not expose it.
-                    s.armed       = cached_state_.armed;
+                    // A fresh link has no local ARM history. SimpleFlight still
+                    // reports whether the vehicle is already flying.
+                    s.armed = armed_by_companion_ ||
+                              ms.landed_state == msr::airlib::LandedState::Flying;
                     cached_state_ = s;
                 }
             } catch (const std::exception& e) {
@@ -482,6 +485,7 @@ private:
     mutable std::mutex conn_mtx_;               ///< Guards lifecycle + command RPCs
     std::mutex         state_mtx_;              ///< Guards cached_state_
     FCState            cached_state_{};         ///< Latest telemetry snapshot
+    bool               armed_by_companion_{};   ///< Last acknowledged ARM/DISARM, under state_mtx_
     std::atomic<bool>  thread_running_{false};  ///< Poll thread run flag
 
     /// Explicitly requested flight mode (set by send_mode, read by poll_loop).
