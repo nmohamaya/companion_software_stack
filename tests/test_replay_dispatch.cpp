@@ -151,7 +151,9 @@ TEST(ReplayDispatch, DispatchesLegacySystemHealthWithNoWorkerFaults) {
     EXPECT_EQ(decoded.thread_faults[0].state, ThreadHealthState::HEALTHY);
 }
 
-TEST(ReplayDispatch, FlightReplayPublishesSupportedV4AndV5Records) {
+// The executable opens a Zenoh session. Keep this under the same TSAN policy
+// as the other tests that use the uninstrumented transport.
+TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4AndV5Records) {
     char        temporary[] = "/tmp/drone-replay-XXXXXX";
     const auto* directory   = ::mkdtemp(temporary);
     ASSERT_NE(directory, nullptr);
