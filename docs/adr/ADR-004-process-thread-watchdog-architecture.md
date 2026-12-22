@@ -441,8 +441,8 @@ and a restarted P7 cannot re-attach to them — it would launch duplicates.
 
 **Current architecture — 7 independent units + 1 target:**
 
-- The process health loop sends `WATCHDOG=1` only if its latest thread scan
-  found no critical stall. A critical stall withholds the ping and reports the
+- The process health loop checks current critical heartbeats independently of
+  the diagnostic scan before sending `WATCHDOG=1`. A critical stall withholds the ping and reports the
   worker name in the unit status. A non-critical stall keeps pings enabled.
 - The planner pings from its own planning loop. A transient stall still uses
   the comms Hold and planner escalation described above. If the planning loop

@@ -82,13 +82,26 @@ public:
         return stuck_names_;
     }
 
-    /// Name of the first critical worker found stalled in the latest scan.
-    [[nodiscard]] std::optional<std::string> critical_stuck_thread() const {
-        std::lock_guard<std::mutex> lock(stuck_mutex_);
-        return critical_stuck_thread_;
+    /// Read live heartbeats independently of the diagnostic scan and its callbacks.
+    [[nodiscard]] std::optional<ThreadHeartbeat> critical_stuck_thread() const {
+        const auto snapshot  = ThreadHeartbeatRegistry::instance().snapshot();
+        const auto now_ns    = get_clock().now_ns();
+        const auto threshold = stuck_threshold_ns();
+        for (const auto& beat : snapshot) {
+            const auto last = beat.last_touch_ns.load(std::memory_order_relaxed);
+            if (beat.is_critical && last != 0 && last <= now_ns && now_ns - last > threshold) {
+                return beat;
+            }
+        }
+        return std::nullopt;
     }
 
 private:
+    [[nodiscard]] uint64_t stuck_threshold_ns() const {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(cfg_.stuck_threshold).count());
+    }
+
     void scan_loop() {
         while (running_.load(std::memory_order_relaxed)) {
             scan_once();
@@ -113,14 +126,12 @@ private:
     void scan_once() {
         const auto now_ns = get_clock().now_ns();
 
-        const auto threshold_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(cfg_.stuck_threshold).count());
+        const auto threshold_ns = stuck_threshold_ns();
 
         auto snap = ThreadHeartbeatRegistry::instance().snapshot();
 
-        std::vector<std::string>   new_stuck;
-        std::optional<std::string> critical_stuck;
-        std::bitset<kMaxThreads>   stuck;
+        std::vector<std::string> new_stuck;
+        std::bitset<kMaxThreads> stuck;
         for (size_t i = 0; i < snap.count; ++i) {
             const auto& beat = snap[i];
             const auto  last = beat.last_touch_ns.load(std::memory_order_relaxed);
@@ -128,15 +139,11 @@ private:
 
             stuck.set(i);
             new_stuck.emplace_back(beat.name);
-            if (beat.is_critical && !critical_stuck) critical_stuck = beat.name;
         }
 
-        // Publish the gate before diagnostics. A slow callback must not keep
-        // systemd pings enabled while a critical thread is already stuck.
         {
             std::lock_guard<std::mutex> lock(stuck_mutex_);
             stuck_names_.swap(new_stuck);
-            critical_stuck_thread_ = std::move(critical_stuck);
         }
 
         // Copy callback under lock, then invoke outside to avoid deadlock
@@ -167,9 +174,8 @@ private:
     mutable std::mutex cb_mutex_;
     StuckCallback      callback_;
 
-    mutable std::mutex         stuck_mutex_;
-    std::vector<std::string>   stuck_names_;
-    std::optional<std::string> critical_stuck_thread_;
+    mutable std::mutex       stuck_mutex_;
+    std::vector<std::string> stuck_names_;
 };
 
 }  // namespace drone::util
