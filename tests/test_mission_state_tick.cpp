@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <limits>  // std::numeric_limits — NaN test for SettleGateNonFiniteResetsCounter
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -821,9 +822,10 @@ protected:
     std::unique_ptr<IObstacleAvoider> avoider_ =
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
-    void do_tick(const Pose& pose, FCState fc_state) {
+    void do_tick(const Pose& pose, FCState fc_state,
+                 std::optional<uint64_t> producer_stamp = std::nullopt) {
         mock_clock_guard.mock().advance_ms(100);
-        fc_state.timestamp_ns = mock_clock_guard.mock().now_ns();
+        fc_state.timestamp_ns = producer_stamp.value_or(mock_clock_guard.mock().now_ns());
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
         state_tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
@@ -879,6 +881,32 @@ TEST_F(MissionStateTickTakeoffSettleTest, SettleGateExcursionResetsCounter) {
     // The 5th post-excursion settled observation fires it.
     do_tick(pose, fc_armed);
     EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+}
+
+TEST_F(MissionStateTickTakeoffSettleTest, SettleGateExcursionResetsCounterWithRepeatedStamp) {
+    const auto pose     = make_pose(0, 0, 0);
+    const auto fc_level = make_fc(true, 0);
+    for (int i = 0; i < 4; ++i) do_tick(pose, fc_level);
+    ASSERT_TRUE(fc_calls.empty());
+
+    // MAVLink attitude can change before the next velocity timestamp arrives.
+    const auto stamp     = mock_clock_guard.mock().now_ns();
+    auto       fc_tilted = fc_level;
+    fc_tilted.roll       = 0.25f;
+    do_tick(pose, fc_tilted, stamp);
+    do_tick(pose, fc_level, stamp);
+    ASSERT_TRUE(fc_calls.empty());
+
+    for (int i = 0; i < 4; ++i) {
+        do_tick(pose, fc_level);
+        ASSERT_EQ(fsm.state(), MissionState::PREFLIGHT);
+        ASSERT_TRUE(fc_calls.empty());
+    }
+
+    do_tick(pose, fc_level);
+    EXPECT_EQ(fsm.state(), MissionState::TAKEOFF);
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls[0].cmd, FCCommandType::TAKEOFF);
 }
 
 // `takeoff_settle_observations = 0` disables the gate — takeoff fires on

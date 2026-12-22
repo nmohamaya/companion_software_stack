@@ -621,8 +621,6 @@ private:
             armed_settle_count_ = 0;
             layer4_eval_count_  = 0;
         }
-        if (!distinct) return;
-
         if (fc_state.armed) {
             // Issue #740 (epic #727) Layer 4 — post-ARM, pre-TAKEOFF settle
             // gate.  The #746 smoke sweep proved the #741 `armable` debounce
@@ -637,6 +635,7 @@ private:
             const int settle_target = config_.takeoff_settle_observations;
             if (settle_target <= 0) {
                 // Gate disabled by config — legacy immediate takeoff.
+                if (!distinct) return;
                 DRONE_LOG_INFO("[Planner] Vehicle armed — initiating takeoff");
                 begin_takeoff(fsm, send_fc);
                 return;
@@ -655,13 +654,15 @@ private:
             // thresholds + target that won't be applied (the gate-disabled
             // legacy path takes off immediately above and never reaches
             // here).
-            if (layer4_eval_count_ == 0) {
+            if (distinct && layer4_eval_count_ == 0) {
                 DRONE_LOG_INFO(
                     "[Layer4] evaluation started — thresholds tilt<={:.1f}° vel<={:.2f}m/s, "
                     "target {} consecutive observations",
                     config_.takeoff_max_tilt_deg, config_.takeoff_max_velocity_mps, settle_target);
             }
 
+            // Attitude can change independently of the velocity timestamp.
+            // Check every fresh poll so an excursion always resets the window.
             const float tilt_limit = std::max(0.0f, config_.takeoff_max_tilt_deg);
             const float vel_limit  = std::max(0.0f, config_.takeoff_max_velocity_mps);
             const float roll_deg   = std::abs(fc_state.roll) * drone::util::kRadToDeg;
@@ -691,15 +692,18 @@ private:
             // Operators reading traces in chronological order can subtract
             // to derive the current count, but the name avoids the
             // off-by-one confusion of calling it just "settled_count".
-            if (layer4_eval_count_ % 10 == 0) {
-                DRONE_LOG_INFO("[Layer4] eval #{} roll={:.1f}° pitch={:.1f}° |v|={:.2f}m/s — "
-                               "prev_settled_count={}/{} (this_obs_settled={})",
-                               layer4_eval_count_, roll_deg, pitch_deg, vel_mag,
-                               armed_settle_count_, settle_target, attitude_settled);
+            if (distinct) {
+                if (layer4_eval_count_ % 10 == 0) {
+                    DRONE_LOG_INFO("[Layer4] eval #{} roll={:.1f}° pitch={:.1f}° |v|={:.2f}m/s — "
+                                   "prev_settled_count={}/{} (this_obs_settled={})",
+                                   layer4_eval_count_, roll_deg, pitch_deg, vel_mag,
+                                   armed_settle_count_, settle_target, attitude_settled);
+                }
+                ++layer4_eval_count_;
             }
-            ++layer4_eval_count_;
 
             if (attitude_settled) {
+                if (!distinct) return;
                 ++armed_settle_count_;
                 if (armed_settle_count_ >= static_cast<uint32_t>(settle_target)) {
                     DRONE_LOG_INFO("[Planner] Armed + attitude settled ({} obs: roll={:.1f}° "
@@ -733,6 +737,7 @@ private:
             armed_settle_count_ = 0;
             return;
         }
+        if (!distinct) return;
         if (!fc_state.armable) {
             // FC preflight not yet clear (EKF2 converging, sensors warming,
             // GPS lock acquiring, etc.).  Reset the stability tracker — any
