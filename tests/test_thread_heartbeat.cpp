@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -366,6 +367,32 @@ TEST_F(ThreadHeartbeatTest, WatchdogCriticalFlagPropagated) {
 
     EXPECT_TRUE(critical_was_set.load());
     EXPECT_EQ(watchdog.critical_stuck_thread(), "safety_thread");
+}
+
+TEST_F(ThreadHeartbeatTest, PersistentCriticalStallAbortsAfterGrace) {
+    EXPECT_EXIT(
+        {
+            auto& registry = ThreadHeartbeatRegistry::instance();
+            registry.touch(registry.register_thread("blocked_worker", true));
+            ThreadWatchdog::Config config(25ms, 5ms);
+            config.critical_stall_grace = 50ms;
+            ThreadWatchdog watchdog(config);
+            std::this_thread::sleep_for(2s);
+            std::_Exit(1);
+        },
+        ::testing::KilledBySignal(SIGABRT), "blocked_worker.*terminating");
+}
+
+TEST_F(ThreadHeartbeatTest, NoncriticalStallDoesNotAbortWithRecoveryEnabled) {
+    auto& registry = ThreadHeartbeatRegistry::instance();
+    registry.touch(registry.register_thread("degraded_worker", false));
+    ThreadWatchdog::Config config(25ms, 5ms);
+    config.critical_stall_grace = 50ms;
+    ThreadWatchdog watchdog(config);
+    std::this_thread::sleep_for(150ms);
+
+    ASSERT_EQ(watchdog.get_stuck_threads().size(), 1u);
+    EXPECT_FALSE(watchdog.critical_stuck_thread());
 }
 
 TEST_F(ThreadHeartbeatTest, WatchdogIgnoresUnstartedThread) {

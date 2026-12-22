@@ -23,19 +23,16 @@
 //   auto usec = drone::systemd::watchdog_usec();
 #pragma once
 
+#include "util/thread_watchdog.h"
+
 #include <cstdint>
 
 #ifdef HAVE_SYSTEMD
 #include "util/ilogger.h"
-#include "util/thread_watchdog.h"
 
 #include <string>
 
 #include <systemd/sd-daemon.h>
-#else
-namespace drone::util {
-class ThreadWatchdog;
-}
 #endif
 
 namespace drone::systemd {
@@ -101,6 +98,14 @@ inline bool watchdog_enabled() {
 #else
     return false;
 #endif
+}
+
+/// When systemd cannot restart this process, let the supervising launcher
+/// observe a failure after a sustained critical stall.
+inline util::ThreadWatchdog::Config thread_watchdog_config() {
+    util::ThreadWatchdog::Config config;
+    if (!watchdog_enabled()) config.critical_stall_grace = std::chrono::seconds(5);
+    return config;
 }
 
 /// Get the watchdog interval in microseconds.

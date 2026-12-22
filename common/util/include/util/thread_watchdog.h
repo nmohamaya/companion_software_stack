@@ -16,6 +16,7 @@
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -36,6 +37,10 @@ public:
         /// How often the watchdog scans the heartbeat registry.
         /// Default: 1 second.
         std::chrono::milliseconds scan_interval = std::chrono::milliseconds{1000};
+
+        /// When set, terminate after this much continuous critical unhealth.
+        /// Leave empty when systemd owns restart decisions.
+        std::optional<std::chrono::milliseconds> critical_stall_grace;
 
         Config() = default;
         Config(std::chrono::milliseconds thresh, std::chrono::milliseconds interval)
@@ -131,6 +136,8 @@ private:
             if (beat.is_critical && !critical_stuck) critical_stuck = beat.name;
         }
 
+        enforce_critical_stall_policy(critical_stuck, now_ns);
+
         // Publish the gate before diagnostics. A slow callback must not keep
         // systemd pings enabled while a critical thread is already stuck.
         {
@@ -160,6 +167,24 @@ private:
         }
     }
 
+    void enforce_critical_stall_policy(const std::optional<std::string>& stuck, uint64_t now_ns) {
+        if (!cfg_.critical_stall_grace) return;
+        if (!stuck) {
+            critical_stuck_since_ns_.reset();
+            return;
+        }
+        if (!critical_stuck_since_ns_ || now_ns < *critical_stuck_since_ns_) {
+            critical_stuck_since_ns_ = now_ns;
+        }
+        const auto grace_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(*cfg_.critical_stall_grace);
+        if (std::chrono::nanoseconds(now_ns - *critical_stuck_since_ns_) >= grace_ns) {
+            DRONE_LOG_CRITICAL("[Watchdog] Critical thread '{}' remains stuck; terminating",
+                               *stuck);
+            std::abort();
+        }
+    }
+
     Config            cfg_;
     std::atomic<bool> running_{false};
     std::thread       scan_thread_;
@@ -170,6 +195,7 @@ private:
     mutable std::mutex         stuck_mutex_;
     std::vector<std::string>   stuck_names_;
     std::optional<std::string> critical_stuck_thread_;
+    std::optional<uint64_t>    critical_stuck_since_ns_;  // scan thread only
 };
 
 }  // namespace drone::util

@@ -253,7 +253,7 @@ int main(int argc, char* argv[]) {
 
     // ── Thread heartbeat + watchdog + health publisher ──────
     auto                        health_hb = drone::util::ScopedHeartbeat("health_loop", false);
-    drone::util::ThreadWatchdog watchdog;
+    drone::util::ThreadWatchdog watchdog(drone::systemd::thread_watchdog_config());
     auto                        thread_health_pub_ch = ctx.bus.advertise<drone::ipc::ThreadHealth>(
         drone::ipc::topics::THREAD_HEALTH_SYSTEM_MONITOR);
     drone::util::ThreadHealthPublisher thread_health_publisher(*thread_health_pub_ch,

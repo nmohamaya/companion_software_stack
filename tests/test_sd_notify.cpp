@@ -59,6 +59,12 @@ TEST(SdNotifyWrapper, WatchdogUsecZeroOutsideSystemd) {
     EXPECT_EQ(drone::systemd::watchdog_usec(), 0u);
 }
 
+TEST(SdNotifyWrapper, UnsupervisedBySystemdUsesLocalRecoveryGrace) {
+    ::unsetenv("WATCHDOG_USEC");
+    EXPECT_EQ(drone::systemd::thread_watchdog_config().critical_stall_grace,
+              std::chrono::seconds(5));
+}
+
 // ═══════════════════════════════════════════════════════════
 // 3. Repeated calls — idempotency
 // ═══════════════════════════════════════════════════════════
@@ -97,6 +103,7 @@ TEST(SdNotifyWrapper, WatchdogDetectsEnvVar) {
     // matches our PID (or is unset)
     EXPECT_TRUE(drone::systemd::watchdog_enabled());
     EXPECT_EQ(drone::systemd::watchdog_usec(), 10'000'000u);
+    EXPECT_FALSE(drone::systemd::thread_watchdog_config().critical_stall_grace);
 
     // Clean up
     ::unsetenv("WATCHDOG_USEC");

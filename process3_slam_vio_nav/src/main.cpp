@@ -491,7 +491,7 @@ int main(int argc, char* argv[]) {
                                   std::ref(*cosys), std::cref(cosys_vehicle), std::ref(*fault_sub),
                                   publish_rate, std::ref(g_running));
 
-        drone::util::ThreadWatchdog watchdog;
+        drone::util::ThreadWatchdog watchdog(drone::systemd::thread_watchdog_config());
         auto                        thread_health_pub = ctx.bus.advertise<drone::ipc::ThreadHealth>(
             drone::ipc::topics::THREAD_HEALTH_SLAM_VIO_NAV);
         drone::util::ThreadHealthPublisher health_publisher(*thread_health_pub, "slam_vio_nav",
@@ -630,7 +630,7 @@ int main(int argc, char* argv[]) {
                             std::ref(g_running), vio_rate, std::ref(*fault_sub));
 
     // ── Thread watchdog + health publisher ──────────────────
-    drone::util::ThreadWatchdog watchdog;
+    drone::util::ThreadWatchdog watchdog(drone::systemd::thread_watchdog_config());
     auto                        thread_health_pub =
         ctx.bus.advertise<drone::ipc::ThreadHealth>(drone::ipc::topics::THREAD_HEALTH_SLAM_VIO_NAV);
     drone::util::ThreadHealthPublisher health_publisher(*thread_health_pub, "slam_vio_nav",
