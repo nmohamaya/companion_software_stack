@@ -805,7 +805,7 @@ cases.
 
 ---
 
-### test_obstacle_avoider_3d.cpp — 39 tests
+### test_obstacle_avoider_3d.cpp — 40 tests
 
 **What it tests:** ObstacleAvoider3D — 3D repulsive field with velocity prediction,
 factory registration (including `"potential_field_3d"` alias), name accessor, vertical gain,
@@ -828,6 +828,7 @@ clamp + AABB-aware distance) after empirical sweep showed Cosys scenario 33 pass
 | `ObstacleAvoider3DTest` | 1 | Config-driven constructor loads per-class from JSON (PERSON influence=3.0, default=5.0) |
 | `ObstacleAvoider3DTest` | 1 | OOB class_id (255) is safely skipped — no repulsion applied |
 | `ObstacleAvoider3DTest` | 8 | `brake_in_close_regime` (Issue #513): cancels forward velocity component when in close regime, disabled leaves forward motion, linear proximity scaling, no effect outside close regime, obstacle-behind skips cancel but applies scale, min-brake-scale floor, hysteresis-exit disengages brake, zero-velocity input produces no NaN |
+| `ObstacleAvoider3DTest` | 1 | Brake trace identifies the nearest predicted obstacle and its sensor provenance (#889) |
 | `ObstacleAvoider3DTest` | 1 | Multi-obstacle interference still satisfies brake-arbitration safety contract |
 | `ObstacleAvoider3DTest` | 1 | NaN obstacle position guarded and skipped (no propagation into `sqrt(dx²+dy²+dz²)`) |
 

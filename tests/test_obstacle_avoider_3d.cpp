@@ -2,10 +2,13 @@
 // Unit tests for 3D Velocity-Obstacle avoider (Phase 3).
 #include "planner/iobstacle_avoider.h"
 #include "planner/obstacle_avoider_3d.h"
+#include "util/capturing_logger.h"
+#include "util/ilogger.h"
 
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 #include <gtest/gtest.h>
 
@@ -1241,4 +1244,45 @@ TEST(ObstacleAvoider3DTest, NaNObstaclePositionIsGuardedAndSkipped) {
     EXPECT_FLOAT_EQ(result.velocity_x, cmd.velocity_x);
     EXPECT_FLOAT_EQ(result.velocity_y, cmd.velocity_y);
     EXPECT_FLOAT_EQ(result.velocity_z, cmd.velocity_z);
+}
+
+TEST(ObstacleAvoider3DTest, BrakeLogsNearestPredictedObstacleAndProvenance) {
+    struct RestoreLogger {
+        ~RestoreLogger() { drone::log::reset_logger(); }
+    } restore_logger;
+    auto        logger  = std::make_unique<drone::log::CapturingLogger>();
+    const auto* capture = logger.get();
+    drone::log::set_logger(std::move(logger));
+
+    ObstacleAvoider3DConfig config;
+    config.prediction_dt_s = 1.0f;
+    config.repulsive_gain  = 0.0f;
+    ObstacleAvoider3D avoider(config);
+
+    const auto                     pose = make_pose(5.0f, -2.0f, 5.0f);
+    drone::ipc::DetectedObjectList objects{};
+    objects.num_objects  = 2;
+    objects.timestamp_ns = now_ns();
+
+    auto& stationary      = objects.objects[0];
+    stationary.track_id   = 101;
+    stationary.confidence = 1.0f;
+    stationary.position_x = 6.0f;
+    stationary.position_y = -2.0f;
+    stationary.position_z = 5.0f;
+    stationary.has_camera = true;
+
+    auto& approaching      = objects.objects[1];
+    approaching            = stationary;
+    approaching.track_id   = 202;
+    approaching.position_x = 7.0f;
+    approaching.velocity_x = -1.5f;
+    approaching.has_radar  = true;
+
+    const auto result = avoider.avoid(make_cmd(), pose, objects);
+    EXPECT_FLOAT_EQ(result.velocity_x, 0.0f);
+    EXPECT_TRUE(capture->contains("brake=1"));
+    EXPECT_TRUE(capture->contains("track_id=202 source=camera+radar "
+                                  "predicted_world_m=(5.500,-2.000,5.000) distance_m=0.500"));
+    EXPECT_FALSE(capture->contains("track_id=101"));
 }
