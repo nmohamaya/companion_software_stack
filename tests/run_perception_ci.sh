@@ -7,7 +7,7 @@
 # a baseline, and outputs a JSON results file.
 #
 # Usage:
-#   bash tests/run_perception_ci.sh --baseline tests/perception_baseline.json --output /tmp/results.json
+#   bash tests/run_perception_ci.sh --baseline benchmarks/baseline.json --output /tmp/results.json
 #   bash tests/run_perception_ci.sh --dry-run   # Local testing without cloud
 #
 # Dry runs report that no measurements were collected.
@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-BASELINE="${BASELINE:-$SCRIPT_DIR/perception_baseline.json}"
+BASELINE="${BASELINE:-$PROJECT_DIR/benchmarks/baseline.json}"
 
 if [[ ! -f "$BASELINE" ]]; then
     echo "ERROR: Baseline file not found: $BASELINE" >&2
