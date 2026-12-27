@@ -109,13 +109,15 @@ class TestCompareScenarios(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertGreaterEqual(result.metrics_failed, 1)
 
-    def test_zero_baseline_skipped(self):
+    def test_zero_baseline_reports_not_checked(self):
         baseline = _wrap({"s1": _make_scenario("s1", recall=0.0,
                                                 precision=0.0, mean_ap=0.0,
                                                 mota=0.0, motp=0.0)})
         current = _wrap({"s1": _make_scenario("s1", recall=0.5)})
         result = compare_scenarios(baseline, current)
-        self.assertTrue(result.passed)
+        self.assertFalse(result.passed)
+        self.assertTrue(result.not_checked)
+        self.assertIn("Result: NOT CHECKED", render_pr_comment(result))
 
     def test_missing_scenario_fails(self):
         baseline = _wrap({"expected": _make_scenario("expected")})
@@ -181,14 +183,14 @@ class TestRender(unittest.TestCase):
         line_count = len(output.strip().split("\n"))
         self.assertLessEqual(line_count, 60)
 
-    def test_pr_comment_vacuous_pass_warning(self):
+    def test_pr_comment_explains_unchecked_result(self):
         baseline = _wrap({"s1": _make_scenario("s1", recall=0.0,
                                                 precision=0.0, mean_ap=0.0,
                                                 mota=0.0, motp=0.0)})
         current = _wrap({"s1": _make_scenario("s1", recall=0.5)})
         result = compare_scenarios(baseline, current)
         output = render_pr_comment(result)
-        self.assertIn("All baseline metrics are zero", output)
+        self.assertIn("No comparable baseline metrics were available.", output)
 
     def test_pr_comment_missing_scenario(self):
         baseline = _wrap({"absent": _make_scenario("absent")})

@@ -57,11 +57,15 @@ class ScenarioResult:
 
 @dataclass
 class ComparisonResult:
-    passed: bool = True
+    passed: bool = False
     scenarios: List[ScenarioResult] = field(default_factory=list)
     scenarios_checked: int = 0
     metrics_checked: int = 0
     metrics_failed: int = 0
+
+    @property
+    def not_checked(self) -> bool:
+        return self.metrics_checked == 0 and all(sc.found_in_current for sc in self.scenarios)
 
 
 def load_baseline(path: str) -> Optional[dict]:
@@ -137,7 +141,6 @@ def compare_scenarios(baseline: dict, current: dict,
         if name not in cur_scenarios:
             sc.found_in_current = False
             sc.passed = False
-            result.passed = False
             result.scenarios.append(sc)
             continue
 
@@ -169,11 +172,9 @@ def compare_scenarios(baseline: dict, current: dict,
                 sc.passed = False
                 result.metrics_failed += 1
 
-        if not sc.passed:
-            result.passed = False
-
         result.scenarios.append(sc)
 
+    result.passed = not result.not_checked and all(sc.passed for sc in result.scenarios)
     return result
 
 
@@ -272,7 +273,10 @@ def _scenario_summary_row(sc: ScenarioResult) -> str:
     lat_key = next((k for k in by_name if k.startswith("latency.")), None)
     lat_cell = cell(lat_key) if lat_key else "—"
 
-    status = "\u2705" if sc.passed else "\u274c"
+    if all(metric.skipped for metric in sc.metrics):
+        status = "Not checked"
+    else:
+        status = "\u2705" if sc.passed else "\u274c"
     return (f"| {safe_name} | {cell('micro_recall')} | {cell('micro_precision')} "
             f"| {cell('mean_ap')} | {cell('mota')} | {lat_cell} | {status} |")
 
@@ -283,7 +287,7 @@ def render_pr_comment(result: ComparisonResult,
     if thresholds is None:
         thresholds = DEFAULT_THRESHOLDS
 
-    status = "PASS" if result.passed else "FAIL"
+    status = "NOT CHECKED" if result.not_checked else ("PASS" if result.passed else "FAIL")
     lines = [
         "## Perception Benchmark Report",
         "",
@@ -300,12 +304,10 @@ def render_pr_comment(result: ComparisonResult,
     for sc in result.scenarios:
         lines.append(_scenario_summary_row(sc))
 
-    if result.scenarios_checked > 0 and result.metrics_checked == 0:
+    if result.not_checked:
         lines.extend([
             "",
-            "> \u26a0\ufe0f **All baseline metrics are zero (placeholder).** "
-            "No real comparison was performed. Populate baselines to enable "
-            "regression detection.",
+            "> No comparable baseline metrics were available.",
         ])
 
     regressions, improvements = _top_changes(result)
@@ -465,6 +467,8 @@ def main():
     else:
         print(render_full_report(result, baseline, current, thresholds), end="")
 
+    if result.not_checked:
+        return 3
     return 0 if result.passed else 1
 
 

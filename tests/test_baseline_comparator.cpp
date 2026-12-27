@@ -161,11 +161,12 @@ TEST(BaselineComparatorTest, MissingScenarioFails) {
     EXPECT_FALSE(result.passed);
     ASSERT_EQ(result.scenarios.size(), 1U);
     EXPECT_FALSE(result.scenarios[0].found_in_current);
+    EXPECT_FALSE(result.not_checked());
 }
 
 // -- Zero-valued baseline metrics are skipped ---------------------------------
 
-TEST(BaselineComparatorTest, ZeroBaselineSkipped) {
+TEST(BaselineComparatorTest, ZeroBaselineReportsNotChecked) {
     BaselineCapture baseline;
     set_detection_metrics(baseline, "s1", 0.0, 0.0, 0.0, 0, 0, 0);
     set_latency(baseline, "s1", R"({"stages":{"detector":{"p95_ns":0}}})");
@@ -175,7 +176,13 @@ TEST(BaselineComparatorTest, ZeroBaselineSkipped) {
     set_latency(current, "s1", R"({"stages":{"detector":{"p95_ns":1000000}}})");
 
     auto result = compare_baselines(baseline, current);
-    EXPECT_TRUE(result.passed);
+    EXPECT_FALSE(result.passed);
+    EXPECT_TRUE(result.not_checked());
+    EXPECT_EQ(result.metrics_checked, 0u);
+    const auto report = format_comparison(result);
+    EXPECT_NE(report.find("skipped"), std::string::npos);
+    EXPECT_NE(report.find("**NOT CHECKED**"), std::string::npos);
+    EXPECT_EQ(report.find("**PASS**"), std::string::npos);
 
     // All metrics (detection + latency) with zero baselines should be skipped.
     for (const auto& sc : result.scenarios) {

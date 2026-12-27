@@ -10,8 +10,7 @@
 #   bash tests/run_perception_ci.sh --baseline tests/perception_baseline.json --output /tmp/results.json
 #   bash tests/run_perception_ci.sh --dry-run   # Local testing without cloud
 #
-# The --dry-run flag generates placeholder results from the baseline (zero
-# deltas, all passing) for CI testing without cloud credentials.
+# Dry runs report that no measurements were collected.
 # ============================================================================
 set -euo pipefail
 
@@ -38,51 +37,11 @@ if [[ ! -f "$BASELINE" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Dry-run mode: generate placeholder results without cloud provisioning
+# Dry-run mode: report the absence of measurements without provisioning.
 # ---------------------------------------------------------------------------
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "DRY RUN — generating placeholder results from baseline"
-    python3 -c "
-import json, sys
-
-baseline_path = '$BASELINE'
-output_path = '$OUTPUT'
-
-LOWER_IS_BETTER = {'id_switches', 'fragmentations', 'total_fp', 'total_fn'}
-
-with open(baseline_path) as f:
-    bl = json.load(f)
-
-# BaselineCapture format: { scenarios: { name: { detection: {...}, tracking: {...} } } }
-# Flatten into metrics dict for the PR comment renderer.
-flat = {}
-for scenario, data in bl.get('scenarios', {}).items():
-    for section in ('detection', 'tracking'):
-        for metric, value in data.get(section, {}).items():
-            key = f'{scenario}.{section}.{metric}'
-            flat[key] = {
-                'value': value,
-                'threshold': 0.05,
-                'direction': 'lower_is_better' if metric in LOWER_IS_BETTER else 'higher_is_better',
-            }
-
-results = {'metrics': {}, 'cost': 0, 'duration_min': 0, 'dry_run': True}
-for key, val in flat.items():
-    results['metrics'][key] = {
-        'baseline': val['value'],
-        'current': val['value'],
-        'threshold': val['threshold'],
-        'passed': True,
-    }
-
-with open(output_path, 'w') as f:
-    json.dump(results, f, indent=2)
-
-passed = sum(1 for m in results['metrics'].values() if m['passed'])
-total = len(results['metrics'])
-print(f'Dry run: {passed}/{total} metrics passing')
-print(f'Results written to {output_path}')
-"
+    printf '%s\n' '{"metrics": {}, "dry_run": true}' > "$OUTPUT"
+    echo "DRY RUN — no metrics checked (results: $OUTPUT)"
     exit 0
 fi
 
@@ -167,6 +126,8 @@ flat = {}
 for scenario, data in bl.get('scenarios', {}).items():
     for section in ('detection', 'tracking'):
         for metric, value in data.get(section, {}).items():
+            if value == 0:
+                continue
             key = f'{scenario}.{section}.{metric}'
             flat[key] = {
                 'value': value,
@@ -218,13 +179,16 @@ for key, val in flat.items():
         'passed': passed
     }
 
-passed_count = sum(1 for m in results['metrics'].values() if m['passed'])
-total_count = len(results['metrics'])
+checked = [m for m in results['metrics'].values() if m['current'] is not None]
+passed_count = sum(1 for m in checked if m['passed'])
 
 with open('$OUTPUT', 'w') as f:
     json.dump(results, f, indent=2)
 
-print(f'Results: {passed_count}/{total_count} metrics within threshold')
+if checked:
+    print(f'Results: {passed_count}/{len(checked)} measured metrics within threshold')
+else:
+    print('NOT CHECKED — no comparable metrics')
 COMPARE_EOF
 
 echo "Results written to $OUTPUT"

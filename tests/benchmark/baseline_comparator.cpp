@@ -102,7 +102,6 @@ void compare_latency(const std::string& baseline_json, const std::string& curren
 ComparisonResult compare_baselines(const BaselineCapture& baseline, const BaselineCapture& current,
                                    const ComparisonThresholds& thresholds) {
     ComparisonResult result;
-    result.passed = true;
 
     for (const auto& name : baseline.scenario_names()) {
         ScenarioComparison sc;
@@ -114,7 +113,7 @@ ComparisonResult compare_baselines(const BaselineCapture& baseline, const Baseli
         if (cur == nullptr) {
             sc.found_in_current = false;
             sc.passed           = false;
-            result.passed       = false;
+            ++result.scenarios_missing;
             result.scenarios.push_back(std::move(sc));
             ++result.scenarios_checked;
             continue;
@@ -150,14 +149,13 @@ ComparisonResult compare_baselines(const BaselineCapture& baseline, const Baseli
                 ++result.metrics_failed;
             }
         }
-        if (!sc.passed) {
-            result.passed = false;
-        }
 
         result.scenarios.push_back(std::move(sc));
         ++result.scenarios_checked;
     }
 
+    result.passed = !result.not_checked() && result.scenarios_missing == 0 &&
+                    result.metrics_failed == 0;
     return result;
 }
 
@@ -175,20 +173,23 @@ std::string format_comparison(const ComparisonResult& result) {
             continue;
         }
         for (const auto& m : sc.metrics) {
+            os << "| " << sc.scenario_name << " | " << m.name << " | " << std::fixed
+               << std::setprecision(4) << m.baseline << " | " << m.current << " | ";
             if (m.skipped) {
+                os << "— | — | skipped |\n";
                 continue;
             }
-            os << "| " << sc.scenario_name << " | " << m.name << " | " << std::fixed
-               << std::setprecision(4) << m.baseline << " | " << m.current << " | " << std::showpos
-               << std::setprecision(1) << m.delta_pct << "%" << std::noshowpos << " | "
-               << std::setprecision(1) << m.threshold_pct << "% | "
+            os << std::showpos << std::setprecision(1) << m.delta_pct << "%" << std::noshowpos
+               << " | " << std::setprecision(1) << m.threshold_pct << "% | "
                << (m.passed ? "PASS" : "**FAIL**") << " |\n";
         }
     }
 
+    const char* verdict = result.not_checked() ? "**NOT CHECKED**"
+                          : result.passed      ? "**PASS**"
+                                               : "**FAIL**";
     os << "\n**Result:** " << result.scenarios_checked << " scenario(s), " << result.metrics_checked
-       << " metric(s) checked, " << result.metrics_failed << " failed — "
-       << (result.passed ? "**PASS**" : "**FAIL**") << "\n";
+       << " metric(s) checked, " << result.metrics_failed << " failed — " << verdict << "\n";
 
     return os.str();
 }
