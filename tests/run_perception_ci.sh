@@ -45,6 +45,41 @@ if [[ "$DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
+# Build the comparison set before provisioning. Local latency measurements
+# cannot be compared with the detection and tracking data from cloud runs.
+cloud_baseline="$(python3 - "$BASELINE" <<'PYTHON'
+import json
+import sys
+
+LOWER_IS_BETTER = {'id_switches', 'fragmentations', 'total_fp', 'total_fn'}
+
+with open(sys.argv[1]) as f:
+    bl = json.load(f)
+
+# Flatten BaselineCapture scenarios into a flat metrics dict.
+flat = {}
+for scenario, data in bl.get('scenarios', {}).items():
+    for section in ('detection', 'tracking'):
+        for metric, value in data.get(section, {}).items():
+            if (type(value) not in (int, float) or value == 0
+                    or not -sys.float_info.max <= value <= sys.float_info.max):
+                continue
+            key = f'{scenario}.{section}.{metric}'
+            flat[key] = {
+                'value': value,
+                'threshold': 0.05,
+                'direction': 'lower_is_better' if metric in LOWER_IS_BETTER else 'higher_is_better',
+            }
+
+print(json.dumps(flat))
+PYTHON
+)"
+if [[ "$cloud_baseline" == '{}' ]]; then
+    printf '%s\n' '{"metrics": {}, "dry_run": false, "cost": 0, "duration_min": 0}' > "$OUTPUT"
+    echo "NOT CHECKED — no cloud-comparable baseline metrics (results: $OUTPUT)"
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Live mode: provision cloud instance and run perception scenarios
 # ---------------------------------------------------------------------------
@@ -113,27 +148,11 @@ scp ${SSH_OPTS} "ubuntu@$INSTANCE_IP:/tmp/depth_metrics.json" /tmp/raw_depth_met
 
 # Step 5: Compare against baseline and generate results JSON
 echo "--- Step 5: Comparing against baseline ---"
-python3 << COMPARE_EOF
+python3 - "$cloud_baseline" "$OUTPUT" <<'COMPARE_EOF'
 import json
+import sys
 
-LOWER_IS_BETTER = {'id_switches', 'fragmentations', 'total_fp', 'total_fn'}
-
-with open('$BASELINE') as f:
-    bl = json.load(f)
-
-# Flatten BaselineCapture scenarios into a flat metrics dict.
-flat = {}
-for scenario, data in bl.get('scenarios', {}).items():
-    for section in ('detection', 'tracking'):
-        for metric, value in data.get(section, {}).items():
-            if value == 0:
-                continue
-            key = f'{scenario}.{section}.{metric}'
-            flat[key] = {
-                'value': value,
-                'threshold': 0.05,
-                'direction': 'lower_is_better' if metric in LOWER_IS_BETTER else 'higher_is_better',
-            }
+flat = json.loads(sys.argv[1])
 
 # Load raw metrics (may be empty if scenarios failed)
 try:
@@ -182,7 +201,7 @@ for key, val in flat.items():
 checked = [m for m in results['metrics'].values() if m['current'] is not None]
 passed_count = sum(1 for m in checked if m['passed'])
 
-with open('$OUTPUT', 'w') as f:
+with open(sys.argv[2], 'w') as f:
     json.dump(results, f, indent=2)
 
 if checked:
