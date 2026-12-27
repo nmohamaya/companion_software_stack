@@ -77,18 +77,17 @@ public:
         const std::string& key_expr, bool track_latency = true,
         std::shared_ptr<const ISerializer<T>> serializer = std::make_shared<RawSerializer<T>>(),
         bool                                  filter_pre_birth_messages = true)
-        : key_expr_(key_expr)
-        , track_latency_(track_latency)
-        , serializer_(serializer ? std::move(serializer) : std::make_shared<RawSerializer<T>>())
-        , filter_pre_birth_messages_(filter_pre_birth_messages)
-        , subscriber_birth_ns_(drone::util::get_clock().now_ns()) {
+        : track_latency_(track_latency)
+        , callback_state_(std::make_shared<CallbackState>(key_expr, std::move(serializer),
+                                                          filter_pre_birth_messages)) {
         try {
             auto& session = ZenohSession::instance().session();
             subscriber_.emplace(session.declare_subscriber(
-                zenoh::KeyExpr(key_expr), [this](zenoh::Sample& sample) { on_sample(sample); },
+                zenoh::KeyExpr(key_expr),
+                [state = callback_state_](zenoh::Sample& sample) { state->on_sample(sample); },
                 []() { /* on_drop — no-op */ }));
             DRONE_LOG_INFO("[ZenohSubscriber] Subscribed to '{}' (serializer={})", key_expr,
-                           serializer_->name());
+                           callback_state_->serializer_->name());
         } catch (const std::exception& e) {
             DRONE_LOG_ERROR("[ZenohSubscriber] Failed to subscribe to '{}': {}", key_expr,
                             e.what());
@@ -106,14 +105,14 @@ public:
     ///                     (consumer polling lag), NOT wire latency.
     /// @return true if a message was available, false otherwise.
     [[nodiscard]] bool receive(T& out, uint64_t* timestamp_ns = nullptr) const override {
-        if (!has_data_.load(std::memory_order_acquire)) return false;
+        if (!callback_state_->has_data_.load(std::memory_order_acquire)) return false;
 
         // Copy under lock (protects against concurrent callback)
         uint64_t msg_ts = 0;
         {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            out    = latest_msg_;
-            msg_ts = timestamp_ns_;
+            std::lock_guard<std::mutex> lock(callback_state_->data_mutex_);
+            out    = callback_state_->latest_msg_;
+            msg_ts = callback_state_->timestamp_ns_;
         }
         if (timestamp_ns) {
             *timestamp_ns = msg_ts;
@@ -160,7 +159,9 @@ public:
     /// once a publisher appears.  Use receive() to check for actual data.
     [[nodiscard]] bool is_connected() const override { return subscriber_.has_value(); }
 
-    [[nodiscard]] const std::string& topic_name() const override { return key_expr_; }
+    [[nodiscard]] const std::string& topic_name() const override {
+        return callback_state_->key_expr_;
+    }
 
     /// Access the latency tracker for periodic reporting.
     /// PR #674 / PR #691 Copilot review: returns a `const&` to enforce
@@ -180,159 +181,174 @@ public:
     /// Log latency summary if enough samples have been collected.
     bool log_latency_if_due(size_t min_samples = 100) const override {
         if (!track_latency_) return false;
-        return latency_tracker_.log_summary_if_due(key_expr_, min_samples);
+        return latency_tracker_.log_summary_if_due(callback_state_->key_expr_, min_samples);
     }
 
 private:
-    /// Zenoh callback — runs on Zenoh internal thread.
-    /// Stamps timestamp_ns_ with the arrival time so that receive()
-    /// can measure *callback→poll* delay (not true wire latency).
-    /// Rejects messages that fail structural validation (Issues #179, #181, #185).
-    void on_sample(zenoh::Sample& sample) {
-        const auto& payload = sample.get_payload();
-        auto        bytes   = payload.as_vector();
+    // The Zenoh closure owns this state until all its calls have returned.
+    // It may still be in use when the subscriber handle is destroyed.
+    struct CallbackState {
+        CallbackState(const std::string& key_expr, std::shared_ptr<const ISerializer<T>> serializer,
+                      bool filter_pre_birth_messages)
+            : key_expr_(key_expr)
+            , serializer_(serializer ? std::move(serializer) : std::make_shared<RawSerializer<T>>())
+            , filter_pre_birth_messages_(filter_pre_birth_messages)
+            , subscriber_birth_ns_(drone::util::get_clock().now_ns()) {}
 
-        // Validate into a heap-allocated temporary before committing to
-        // latest_msg_, so a failed validation never overwrites a previously
-        // good value.  Heap allocation avoids stack overflow for large types
-        // (e.g. VideoFrame ~6.2 MB) on Zenoh's callback thread.
-        if constexpr (has_validate<T>::value) {
-            auto temp = std::make_unique<T>();
-            if (!serializer_->deserialize(bytes.data(), bytes.size(), *temp)) {
-                DRONE_LOG_WARN("[ZenohSubscriber] Deserialization failed on '{}': "
-                               "expected {} got {}",
-                               key_expr_, sizeof(T), bytes.size());
-                return;
-            }
-            if (!temp->validate()) {
-                DRONE_LOG_WARN("[ZenohSubscriber] Validation failed on '{}' — "
-                               "dropping message",
-                               key_expr_);
-                return;
-            }
-            // Issue #722 — wrapper-level stale-message filter.  Drops messages
-            // whose publisher timestamp predates this subscriber's birth (with
-            // slack) — defends every timestamped IPC topic against Zenoh's
-            // last-value cache delivering historic messages from a previous
-            // publisher session.  Replaces the bespoke per-site filter PR #721
-            // installed in process4_mission_planner/src/main.cpp:93 for the
-            // pose topic specifically.
-            //
-            // Only fires for types with BOTH validate() AND timestamp_ns.  All
-            // safety-critical IPC types today satisfy both (Pose, FCState,
-            // DetectedObjectList, TrajectoryCmd, RadarDetectionList, etc.).
-            // Types like raw configuration uploads that don't have a publisher
-            // timestamp pass through unfiltered.
-            //
-            // `timestamp_ns == 0` is the documented sentinel for "publisher
-            // didn't stamp" / "default-constructed"; we let those through so
-            // downstream code can apply its own staleness logic.  The pre-birth
-            // check only fires for messages with a real, positive timestamp
-            // that predates us — i.e. unambiguous historical-cache replays.
-            //
-            // PR #750 review fix: the original comparison was
-            //     temp->timestamp_ns + kBirthSlackNs < subscriber_birth_ns_
-            // which wraps if `temp->timestamp_ns` is near UINT64_MAX (corrupt
-            // or adversarial payload).  Rewritten as an overflow-safe
-            // subtraction: subtract slack from birth, then a plain `<`
-            // compare.  No addition, no UB.
-            if constexpr (has_timestamp_ns<T>::value) {
-                if (filter_pre_birth_messages_ && temp->timestamp_ns > 0 &&
-                    subscriber_birth_ns_ > kBirthSlackNs &&
-                    temp->timestamp_ns < (subscriber_birth_ns_ - kBirthSlackNs)) {
-                    log_stale_once(temp->timestamp_ns);
+        /// Zenoh callback — runs on Zenoh internal thread.
+        /// Stamps timestamp_ns_ with the arrival time so that receive()
+        /// can measure *callback→poll* delay (not true wire latency).
+        /// Rejects messages that fail structural validation (Issues #179, #181, #185).
+        void on_sample(zenoh::Sample& sample) {
+            const auto& payload = sample.get_payload();
+            auto        bytes   = payload.as_vector();
+
+            // Validate into a heap-allocated temporary before committing to
+            // latest_msg_, so a failed validation never overwrites a previously
+            // good value.  Heap allocation avoids stack overflow for large types
+            // (e.g. VideoFrame ~6.2 MB) on Zenoh's callback thread.
+            if constexpr (has_validate<T>::value) {
+                auto temp = std::make_unique<T>();
+                if (!serializer_->deserialize(bytes.data(), bytes.size(), *temp)) {
+                    DRONE_LOG_WARN("[ZenohSubscriber] Deserialization failed on '{}': "
+                                   "expected {} got {}",
+                                   key_expr_, sizeof(T), bytes.size());
                     return;
                 }
+                if (!temp->validate()) {
+                    DRONE_LOG_WARN("[ZenohSubscriber] Validation failed on '{}' — "
+                                   "dropping message",
+                                   key_expr_);
+                    return;
+                }
+                // Issue #722 — wrapper-level stale-message filter.  Drops messages
+                // whose publisher timestamp predates this subscriber's birth (with
+                // slack) — defends every timestamped IPC topic against Zenoh's
+                // last-value cache delivering historic messages from a previous
+                // publisher session.  Replaces the bespoke per-site filter PR #721
+                // installed in process4_mission_planner/src/main.cpp:93 for the
+                // pose topic specifically.
+                //
+                // Only fires for types with BOTH validate() AND timestamp_ns.  All
+                // safety-critical IPC types today satisfy both (Pose, FCState,
+                // DetectedObjectList, TrajectoryCmd, RadarDetectionList, etc.).
+                // Types like raw configuration uploads that don't have a publisher
+                // timestamp pass through unfiltered.
+                //
+                // `timestamp_ns == 0` is the documented sentinel for "publisher
+                // didn't stamp" / "default-constructed"; we let those through so
+                // downstream code can apply its own staleness logic.  The pre-birth
+                // check only fires for messages with a real, positive timestamp
+                // that predates us — i.e. unambiguous historical-cache replays.
+                //
+                // PR #750 review fix: the original comparison was
+                //     temp->timestamp_ns + kBirthSlackNs < subscriber_birth_ns_
+                // which wraps if `temp->timestamp_ns` is near UINT64_MAX (corrupt
+                // or adversarial payload).  Rewritten as an overflow-safe
+                // subtraction: subtract slack from birth, then a plain `<`
+                // compare.  No addition, no UB.
+                if constexpr (has_timestamp_ns<T>::value) {
+                    if (filter_pre_birth_messages_ && temp->timestamp_ns > 0 &&
+                        subscriber_birth_ns_ > kBirthSlackNs &&
+                        temp->timestamp_ns < (subscriber_birth_ns_ - kBirthSlackNs)) {
+                        log_stale_once(temp->timestamp_ns);
+                        return;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(data_mutex_);
+                latest_msg_   = *temp;
+                timestamp_ns_ = drone::util::get_clock().now_ns();
+            } else {
+                // For types without validate(), deserialize directly into latest_msg_
+                // under lock.  A stack temporary is NOT safe here — large types like
+                // VideoFrame (~6.2 MB) would overflow Zenoh's callback thread stack.
+                // (For validating types, the if-branch above uses make_unique for the
+                // same reason.)  The serializer checks size first, so partial writes
+                // on failure are acceptable (the old value was already overwritten by
+                // design).
+                std::lock_guard<std::mutex> lock(data_mutex_);
+                if (!serializer_->deserialize(bytes.data(), bytes.size(), latest_msg_)) {
+                    DRONE_LOG_WARN("[ZenohSubscriber] Deserialization failed on '{}': "
+                                   "payload {} bytes, sizeof(T) {}",
+                                   key_expr_, bytes.size(), sizeof(T));
+                    return;
+                }
+                timestamp_ns_ = drone::util::get_clock().now_ns();
             }
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            latest_msg_   = *temp;
-            timestamp_ns_ = drone::util::get_clock().now_ns();
-        } else {
-            // For types without validate(), deserialize directly into latest_msg_
-            // under lock.  A stack temporary is NOT safe here — large types like
-            // VideoFrame (~6.2 MB) would overflow Zenoh's callback thread stack.
-            // (For validating types, the if-branch above uses make_unique for the
-            // same reason.)  The serializer checks size first, so partial writes
-            // on failure are acceptable (the old value was already overwritten by
-            // design).
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            if (!serializer_->deserialize(bytes.data(), bytes.size(), latest_msg_)) {
-                DRONE_LOG_WARN("[ZenohSubscriber] Deserialization failed on '{}': "
-                               "payload {} bytes, sizeof(T) {}",
-                               key_expr_, bytes.size(), sizeof(T));
-                return;
-            }
-            timestamp_ns_ = drone::util::get_clock().now_ns();
+
+            has_data_.store(true, std::memory_order_release);
         }
 
-        has_data_.store(true, std::memory_order_release);
-    }
+        /// SFINAE helper to detect T::validate() at compile time.
+        template<typename U, typename = void>
+        struct has_validate : std::false_type {};
 
-    /// SFINAE helper to detect T::validate() at compile time.
-    template<typename U, typename = void>
-    struct has_validate : std::false_type {};
+        template<typename U>
+        struct has_validate<U, std::void_t<decltype(std::declval<const U&>().validate())>>
+            : std::true_type {};
 
-    template<typename U>
-    struct has_validate<U, std::void_t<decltype(std::declval<const U&>().validate())>>
-        : std::true_type {};
+        /// SFINAE helper to detect T::timestamp_ns at compile time (Issue #722).
+        /// Used to gate the wrapper-level stale-message filter — only types with
+        /// a publisher-stamped `timestamp_ns` field can be checked against
+        /// `subscriber_birth_ns_`.  Mirrors the `has_validate<T>` pattern above.
+        template<typename U, typename = void>
+        struct has_timestamp_ns : std::false_type {};
 
-    /// SFINAE helper to detect T::timestamp_ns at compile time (Issue #722).
-    /// Used to gate the wrapper-level stale-message filter — only types with
-    /// a publisher-stamped `timestamp_ns` field can be checked against
-    /// `subscriber_birth_ns_`.  Mirrors the `has_validate<T>` pattern above.
-    template<typename U, typename = void>
-    struct has_timestamp_ns : std::false_type {};
+        template<typename U>
+        struct has_timestamp_ns<U, std::void_t<decltype(std::declval<const U&>().timestamp_ns)>>
+            : std::true_type {};
 
-    template<typename U>
-    struct has_timestamp_ns<U, std::void_t<decltype(std::declval<const U&>().timestamp_ns)>>
-        : std::true_type {};
+        /// Issue #722 — slack allowed when comparing publisher timestamps against
+        /// `subscriber_birth_ns_`.  Covers the rare case where the publisher
+        /// (e.g. P3) booted slightly before this subscriber's process (e.g. P4)
+        /// and emitted its first valid message during our MessageBus init —
+        /// without slack, that "almost-fresh" message would be misclassified as
+        /// stale.  100 ms is the same value PR #721 used at the per-site filter
+        /// it now replaces.
+        static constexpr uint64_t kBirthSlackNs = 100'000'000ULL;
 
-    /// Issue #722 — slack allowed when comparing publisher timestamps against
-    /// `subscriber_birth_ns_`.  Covers the rare case where the publisher
-    /// (e.g. P3) booted slightly before this subscriber's process (e.g. P4)
-    /// and emitted its first valid message during our MessageBus init —
-    /// without slack, that "almost-fresh" message would be misclassified as
-    /// stale.  100 ms is the same value PR #721 used at the per-site filter
-    /// it now replaces.
-    static constexpr uint64_t kBirthSlackNs = 100'000'000ULL;
-
-    /// Issue #722 — emit the stale-drop log line exactly once per subscriber
-    /// to avoid log spam if Zenoh's cache replays many historic messages in
-    /// quick succession at boot.
-    void log_stale_once(uint64_t msg_ts_ns) const {
-        bool expected = false;
-        if (stale_logged_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            const uint64_t age_s = (subscriber_birth_ns_ > msg_ts_ns)
-                                       ? (subscriber_birth_ns_ - msg_ts_ns) / 1'000'000'000ULL
-                                       : 0ULL;
-            DRONE_LOG_WARN("[ZenohSubscriber] Dropping pre-birth message on '{}' "
-                           "(publisher timestamp ~{}s older than subscriber birth) — "
-                           "Zenoh last-value cache from a previous publisher session. "
-                           "Further pre-birth drops on this topic will be silent.",
-                           key_expr_, age_s);
+        /// Issue #722 — emit the stale-drop log line exactly once per subscriber
+        /// to avoid log spam if Zenoh's cache replays many historic messages in
+        /// quick succession at boot.
+        void log_stale_once(uint64_t msg_ts_ns) const {
+            bool expected = false;
+            if (stale_logged_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                const uint64_t age_s = (subscriber_birth_ns_ > msg_ts_ns)
+                                           ? (subscriber_birth_ns_ - msg_ts_ns) / 1'000'000'000ULL
+                                           : 0ULL;
+                DRONE_LOG_WARN("[ZenohSubscriber] Dropping pre-birth message on '{}' "
+                               "(publisher timestamp ~{}s older than subscriber birth) — "
+                               "Zenoh last-value cache from a previous publisher session. "
+                               "Further pre-birth drops on this topic will be silent.",
+                               key_expr_, age_s);
+            }
         }
-    }
 
-    std::string                            key_expr_;
-    bool                                   track_latency_ = true;
-    std::shared_ptr<const ISerializer<T>>  serializer_;
-    std::optional<zenoh::Subscriber<void>> subscriber_;
+        std::string                           key_expr_;
+        std::shared_ptr<const ISerializer<T>> serializer_;
 
-    // Issue #722 — wrapper-level stale-message filter state.
-    bool                      filter_pre_birth_messages_ = true;
-    uint64_t                  subscriber_birth_ns_       = 0;
-    mutable std::atomic<bool> stale_logged_{false};
+        // Issue #722 — wrapper-level stale-message filter state.
+        bool                      filter_pre_birth_messages_ = true;
+        uint64_t                  subscriber_birth_ns_       = 0;
+        mutable std::atomic<bool> stale_logged_{false};
 
-    // Latest-value cache (protected by data_mutex_ + atomics)
-    mutable std::mutex                  data_mutex_;
-    T                                   latest_msg_{};
-    uint64_t                            timestamp_ns_{0};
-    std::atomic<bool>                   has_data_{false};
+        // Latest-value cache (protected by data_mutex_ + atomics)
+        mutable std::mutex data_mutex_;
+        T                  latest_msg_{};
+        uint64_t           timestamp_ns_{0};
+        std::atomic<bool>  has_data_{false};
+    };
+
+    bool                                track_latency_ = true;
+    std::shared_ptr<CallbackState>      callback_state_;
     mutable drone::util::LatencyTracker latency_tracker_{1024};
     // Tracks the timestamp of the last message we recorded a latency sample
     // for.  Lets receive() suppress duplicate samples on quiet topics so the
     // tracker reports real callback→poll delay rather than wall-clock drift.
     mutable std::atomic<uint64_t> last_recorded_ts_{0};
+
+    // Cancel the subscription before releasing this wrapper's state reference.
+    std::optional<zenoh::Subscriber<void>> subscriber_;
 };
 
 }  // namespace drone::ipc

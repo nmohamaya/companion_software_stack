@@ -189,7 +189,7 @@ producer and consumer thread to flush out memory-ordering bugs under TSan.
 
 ## IPC — Zenoh
 
-### test_zenoh_ipc.cpp — 70 tests
+### test_zenoh_ipc.cpp — 71 tests
 
 **What it tests:** The Zenoh IPC backend — message bus, pub/sub, services,
 SHM zero-copy, and session management.  Tests are split into *always-compiled*
@@ -199,7 +199,7 @@ SHM zero-copy, and session management.  Tests are split into *always-compiled*
 |-------|-------|-------------------|
 | `ZenohSession` | 7 | Singleton lifecycle, SHM pool allocation, `is_open()` |
 | `ZenohPublisher` | 8 | Topic name, readiness, SHM vs bytes publish paths |
-| `ZenohSubscriber` | 6 | Connection, receive, topic name, callback delivery |
+| `ZenohSubscriber` | 7 | Connection, receive, topic name, callback delivery, repeated teardown during publishing |
 | `ZenohPubSub` | 9 | End-to-end pub/sub round-trips for all IPC message types |
 | `ZenohMessageBus` | 10 | Bus factory, advertise, subscribe, lazy subscribe |
 | `ZenohTopicMapping` | 6 | Key-expression generation from IPC keys |
