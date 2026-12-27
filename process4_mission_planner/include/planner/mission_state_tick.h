@@ -47,6 +47,7 @@ struct StateTickConfig {
     // Stuck detector (Issue #503) — flags NAVIGATE hangs where the avoider
     // is producing correction but the vehicle isn't moving.
     StuckDetector::Config stuck_detector{};
+    bool                  stuck_uses_gazebo_time = false;
     // Cached avoider influence radius, so the NAVIGATE DIAG line and any
     // "objects within influence radius" calculation use the same value the
     // avoider actually uses.  Populated by main.cpp at startup from
@@ -212,7 +213,23 @@ public:
               drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>&  traj_pub,
               drone::ipc::IPublisher<drone::ipc::PayloadCommand>& payload_pub,
               const FCSendFn& send_fc, uint64_t correlation_id, drone::util::FrameDiagnostics& diag,
-              PreflightReadiness preflight) {
+              PreflightReadiness                      preflight,
+              std::optional<StuckDetector::TimePoint> gazebo_time = std::nullopt) {
+        bool new_gazebo_time         = false;
+        bool gazebo_time_interrupted = false;
+        if (config_.stuck_uses_gazebo_time) {
+            gazebo_time_interrupted = !gazebo_time ||
+                                      (last_gazebo_time_ && *gazebo_time < *last_gazebo_time_);
+            if (last_gazebo_time_ && gazebo_time_interrupted) {
+                stuck_detector_.reset();
+                unstuck_start_time_.reset();
+                DRONE_LOG_WARN(
+                    "[StuckDetector] Gazebo time interrupted — clearing progress history");
+            }
+            new_gazebo_time   = gazebo_time != last_gazebo_time_;
+            last_gazebo_time_ = gazebo_time;
+        }
+
         // Record home position from the first real pose, regardless of state.
         try_record_home(pose);
 
@@ -287,7 +304,11 @@ public:
         }
         last_tick_state_ = fsm.state();
 
-        if (fsm.state() != MissionState::LOITER) {
+        const auto state                = fsm.state();
+        const bool hold_for_gazebo_time = gazebo_time_interrupted &&
+                                          (state == MissionState::NAVIGATE ||
+                                           state == MissionState::NAVIGATE_UNSTUCK);
+        if (state != MissionState::LOITER && !hold_for_gazebo_time) {
             flight_state_.loiter_hold.reset();
         }
         if (fsm.state() != MissionState::TAKEOFF && takeoff_) {
@@ -296,6 +317,18 @@ public:
             } else {
                 takeoff_.reset();
             }
+        }
+
+        if (hold_for_gazebo_time && state == MissionState::NAVIGATE_UNSTUCK && fc_state.armed) {
+            // A stale or reset feed ends this maneuver. Resume with a new
+            // path once the clock returns, even if the old clock advanced.
+            unstuck_start_time_.reset();
+            stuck_detector_.reset();
+            if (grid_planner) grid_planner->invalidate_path();
+            fsm.on_unstuck();
+            DRONE_LOG_WARN("[Unstuck] Gazebo time interrupted — holding for a new plan");
+            flight_state_.publish_loiter_hold(traj_pub, pose, correlation_id);
+            return;
         }
 
         // No `default:` — exhaustive switch enables -Wswitch to catch new
@@ -308,10 +341,11 @@ public:
                 break;
             case MissionState::NAVIGATE:
                 tick_navigate(fsm, pose, fc_state, objects, planner, grid_planner, avoider,
-                              obstacle_layer, traj_pub, payload_pub, send_fc, correlation_id, diag);
+                              obstacle_layer, traj_pub, payload_pub, send_fc, correlation_id, diag,
+                              new_gazebo_time ? gazebo_time : std::nullopt, hold_for_gazebo_time);
                 break;
             case MissionState::NAVIGATE_UNSTUCK:
-                tick_navigate_unstuck(fsm, pose, fc_state, traj_pub);
+                tick_navigate_unstuck(fsm, pose, fc_state, traj_pub, gazebo_time);
                 break;
             case MissionState::COLLISION_RECOVERY:
                 tick_collision_recovery(fsm, pose, fc_state, grid_planner, traj_pub);
@@ -463,11 +497,12 @@ private:
     float                                 recovery_target_alt_ = 0.0f;
 
     // Stuck detector / NAVIGATE_UNSTUCK (Issue #503)
-    StuckDetector                         stuck_detector_;
-    std::chrono::steady_clock::time_point unstuck_start_time_{};
-    float                                 unstuck_vx_ = 0.0f;  // backoff velocity at entry
-    float                                 unstuck_vy_ = 0.0f;
-    float                                 unstuck_vz_ = 0.0f;
+    StuckDetector                           stuck_detector_;
+    std::optional<StuckDetector::TimePoint> unstuck_start_time_;
+    std::optional<StuckDetector::TimePoint> last_gazebo_time_;
+    float                                   unstuck_vx_ = 0.0f;  // backoff velocity at entry
+    float                                   unstuck_vy_ = 0.0f;
+    float                                   unstuck_vz_ = 0.0f;
     // STUCK transition counter — when it exceeds stuck.max_stuck_count we
     // escalate to LOITER with fault_triggered so the operator sees repeated
     // stall in health telemetry instead of silent oscillation.  Reset on
@@ -1021,15 +1056,14 @@ private:
     }
 
     // ── NAVIGATE: waypoint tracking, collision detect, plan+avoid ─
-    void tick_navigate(MissionFSM& fsm, const drone::ipc::Pose& pose,
-                       const drone::ipc::FCState&            fc_state,
-                       const drone::ipc::DetectedObjectList& objects, IPathPlanner& planner,
-                       IGridPlanner* grid_planner, IObstacleAvoider& avoider,
-                       StaticObstacleLayer&                                obstacle_layer,
-                       drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>&  traj_pub,
-                       drone::ipc::IPublisher<drone::ipc::PayloadCommand>& payload_pub,
-                       const FCSendFn& send_fc, uint64_t correlation_id,
-                       drone::util::FrameDiagnostics& diag) {
+    void tick_navigate(
+        MissionFSM& fsm, const drone::ipc::Pose& pose, const drone::ipc::FCState& fc_state,
+        const drone::ipc::DetectedObjectList& objects, IPathPlanner& planner,
+        IGridPlanner* grid_planner, IObstacleAvoider& avoider, StaticObstacleLayer& obstacle_layer,
+        drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>&  traj_pub,
+        drone::ipc::IPublisher<drone::ipc::PayloadCommand>& payload_pub, const FCSendFn& send_fc,
+        uint64_t correlation_id, drone::util::FrameDiagnostics& diag,
+        std::optional<StuckDetector::TimePoint> gazebo_sample, bool hold_for_gazebo_time) {
         // Detect unexpected disarm mid-navigation.
         // A disarmed vehicle cannot execute recovery commands (hover/climb), so
         // transition to IDLE rather than COLLISION_RECOVERY. Recovery is only
@@ -1043,6 +1077,11 @@ private:
             return;
         }
         flight_state_.nav_was_armed = fc_state.armed;
+
+        if (hold_for_gazebo_time) {
+            if (fc_state.armed) flight_state_.publish_loiter_hold(traj_pub, pose, correlation_id);
+            return;
+        }
 
         // Proximity collision detection
         {
@@ -1180,11 +1219,14 @@ private:
             // (mesh intersects drone body) and the avoider goes inactive
             // precisely when we most need to detect the stall.  Pose-based
             // "not moving in NAVIGATE" is the authoritative signal.
-            {
+            // Repeated or missing sim stamps do not contribute a pose sample.
+            if (!config_.stuck_uses_gazebo_time || gazebo_sample) {
                 const float sx        = static_cast<float>(pose.translation[0]);
                 const float sy        = static_cast<float>(pose.translation[1]);
                 const float sz        = static_cast<float>(pose.translation[2]);
-                const auto  now_clock = std::chrono::steady_clock::now();
+                const auto  now_clock = config_.stuck_uses_gazebo_time
+                                            ? *gazebo_sample
+                                            : std::chrono::steady_clock::now();
                 stuck_detector_.push_sample(now_clock, sx, sy, sz);
                 if (stuck_detector_.is_stuck(now_clock)) {
                     // Rate-cap: if we've re-triggered STUCK max_stuck_count
@@ -1385,23 +1427,28 @@ private:
     // deadlock so the next NAVIGATE replan picks a wider route.
     void tick_navigate_unstuck(MissionFSM& fsm, const drone::ipc::Pose& pose,
                                const drone::ipc::FCState&                         fc_state,
-                               drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub) {
+                               drone::ipc::IPublisher<drone::ipc::TrajectoryCmd>& traj_pub,
+                               std::optional<StuckDetector::TimePoint>            gazebo_time) {
         // Abort gracefully if the vehicle disarms mid-maneuver.
         if (!fc_state.armed) {
             DRONE_LOG_WARN("[Unstuck] Disarmed during backoff — transitioning to IDLE");
             // Reset stuck state so a fresh mission arm starts with a clean
             // counter/flag (Issue #503 review: stale counter across missions).
+            unstuck_start_time_.reset();
             stuck_transition_count_          = 0;
             flight_state_.stuck_fault_active = false;
             fsm.on_landed();
             return;
         }
 
-        const auto now = std::chrono::steady_clock::now();
-        if (unstuck_start_time_ == std::chrono::steady_clock::time_point{}) {
-            unstuck_start_time_ = now;
-        }
-        const float elapsed_s = std::chrono::duration<float>(now - unstuck_start_time_).count();
+        const auto wall_now     = std::chrono::steady_clock::now();
+        const auto progress_now = config_.stuck_uses_gazebo_time ? gazebo_time
+                                                                 : std::optional{wall_now};
+        if (progress_now && !unstuck_start_time_) unstuck_start_time_ = progress_now;
+        const float elapsed_s =
+            progress_now
+                ? std::chrono::duration<float>(*progress_now - *unstuck_start_time_).count()
+                : 0.0f;
 
         // Invert the planned velocity and clamp its magnitude to
         // backoff_speed_mps.  This pushes the drone opposite to the direction
@@ -1411,7 +1458,10 @@ private:
         float       vz  = -unstuck_vz_;
         const float mag = std::sqrt(vx * vx + vy * vy + vz * vz);
         const float cap = config_.stuck_detector.backoff_speed_mps;
-        if (mag > cap && mag > 1e-3f) {
+        if (!progress_now) {
+            // Hold position while the configured simulation clock is unavailable.
+            vx = vy = vz = 0.0f;
+        } else if (mag > cap && mag > 1e-3f) {
             const float s = cap / mag;
             vx *= s;
             vy *= s;
@@ -1425,7 +1475,8 @@ private:
 
         drone::ipc::TrajectoryCmd cmd{};
         cmd.timestamp_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
+            std::chrono::duration_cast<std::chrono::nanoseconds>(wall_now.time_since_epoch())
+                .count());
         cmd.valid      = true;
         cmd.velocity_x = vx;
         cmd.velocity_y = vy;
@@ -1439,9 +1490,9 @@ private:
         // Exit when backoff duration expires.  Resume NAVIGATE and clear
         // detector history so the first seconds of new motion aren't counted
         // as "stuck".
-        if (elapsed_s >= config_.stuck_detector.backoff_duration_s) {
+        if (progress_now && elapsed_s >= config_.stuck_detector.backoff_duration_s) {
             DRONE_LOG_INFO("[Unstuck] Backoff complete ({:.1f}s) — resuming NAVIGATE", elapsed_s);
-            unstuck_start_time_ = std::chrono::steady_clock::time_point{};
+            unstuck_start_time_.reset();
             stuck_detector_.reset();
             // Backoff completing is "we got out" — the stuck-escalated LOITER
             // fault (if any) is no longer applicable.  Clear the wire-format

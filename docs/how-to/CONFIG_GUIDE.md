@@ -242,6 +242,21 @@ Scenario configs use a `config_overrides` block that is deep-merged over the bas
 | `promotion_hits` | int | `8` | Number of confirmations to promote dynamic cell to static |
 | `radar_promotion_hits` | int | `3` | Radar confirmations needed for radar-confirmed promotion |
 
+### Gazebo navigation progress
+
+Set `mission_planner.stuck_detector.gazebo_stats_topic` to a Gazebo world
+statistics topic, such as `/world/test_world/stats`, to use simulation time
+for the stuck detection window and the backoff duration. Leave it empty for
+hardware and other backends. IPC timestamps, connection checks, and watchdogs
+continue to use steady time.
+
+The planner waits up to five steady-clock seconds for a valid first sample
+before starting with this option. If the feed goes silent or the clock rewinds
+during navigation, the planner holds position and clears progress history.
+An interrupted backoff ends, and navigation replans when valid time returns.
+During a simulator pause with a live feed, the progress window stops
+advancing.
+
 ### Obstacle Avoider (`mission_planner.obstacle_avoidance.*`)
 
 | Key | Type | Default | Description |

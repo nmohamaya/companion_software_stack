@@ -97,6 +97,10 @@ target_compile_definitions(test_config_validator PRIVATE
 add_drone_test(test_iclock           test_iclock.cpp)
 add_drone_test(test_clock_migration_767 test_clock_migration_767.cpp)
 
+if(GAZEBO_FOUND)
+    add_drone_test(test_gazebo_progress_clock test_gazebo_progress_clock.cpp)
+endif()
+
 # ── Sensor geometry (attitude-aware ground gate, #816) ───────
 add_drone_test(test_sensor_geometry test_sensor_geometry.cpp)
 

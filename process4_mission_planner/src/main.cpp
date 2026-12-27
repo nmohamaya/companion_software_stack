@@ -9,6 +9,9 @@
 #include "planner/fault_response_executor.h"
 #include "planner/gcs_command_handler.h"
 #include "planner/geofence.h"
+#ifdef HAVE_GAZEBO
+#include "planner/gazebo_progress_clock.h"
+#endif
 #include "planner/grid_planner_base.h"
 #include "planner/iobstacle_avoider.h"
 #include "planner/ipath_planner.h"
@@ -630,6 +633,34 @@ int main(int argc, char* argv[]) {
         tick_cfg.preflight_warn_s = clamped_warn;
     }
 
+    const auto gazebo_stats_topic = ctx.cfg.get<std::string>(
+        drone::cfg_key::mission_planner::stuck_detector::GAZEBO_STATS_TOPIC, "");
+#ifdef HAVE_GAZEBO
+    std::optional<GazeboProgressClock> gazebo_progress_clock;
+#endif
+    if (!gazebo_stats_topic.empty()) {
+#ifdef HAVE_GAZEBO
+        gazebo_progress_clock.emplace();
+        if (!gazebo_progress_clock->subscribe(gazebo_stats_topic)) {
+            DRONE_LOG_ERROR("[StuckDetector] Cannot subscribe to Gazebo stats '{}'",
+                            gazebo_stats_topic);
+            return 1;
+        }
+        constexpr auto kGazeboClockStartupTimeout = std::chrono::seconds(5);
+        if (!gazebo_progress_clock->wait_for_first_sample(kGazeboClockStartupTimeout)) {
+            DRONE_LOG_ERROR("[StuckDetector] No valid Gazebo time from '{}' within {}s",
+                            gazebo_stats_topic, kGazeboClockStartupTimeout.count());
+            return 1;
+        }
+        tick_cfg.stuck_uses_gazebo_time = true;
+        DRONE_LOG_INFO("[StuckDetector] Navigation progress uses Gazebo stats '{}'",
+                       gazebo_stats_topic);
+#else
+        DRONE_LOG_ERROR("[StuckDetector] Gazebo stats configured without Gazebo transport support");
+        return 1;
+#endif
+    }
+
     MissionStateTick      state_tick(tick_cfg);
     FaultResponseExecutor fault_exec;
     GCSCommandHandler     gcs_handler;
@@ -1185,9 +1216,13 @@ int main(int argc, char* argv[]) {
                                                      state_tick.has_fresh_fc_state(fc_state,
                                                                                    now_ns)}
                 : drone::planner::PreflightReadiness{};
+        std::optional<StuckDetector::TimePoint> gazebo_time;
+#ifdef HAVE_GAZEBO
+        if (gazebo_progress_clock) gazebo_time = gazebo_progress_clock->latest();
+#endif
         state_tick.tick(fsm, pose, fc_state, objects, *path_planner, grid_planner, *avoider,
                         obstacle_layer, *traj_pub, *payload_pub, send_fc,
-                        gcs_handler.active_correlation_id(), diag, preflight);
+                        gcs_handler.active_correlation_id(), diag, preflight, gazebo_time);
 
         // ── 8a. Issue #698 Fix #1 — advance per-cell FOV-residency ─
         // counters so cells outside the radar FOV with no return get a
