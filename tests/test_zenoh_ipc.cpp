@@ -18,6 +18,7 @@
 #include "ipc/zenoh_subscriber.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -222,6 +223,36 @@ bool publish_until_received(drone::ipc::ZenohPublisher<T>& pub, const T& msg,
         }
     }
     return false;
+}
+
+TEST(ZenohSubscriber, RecreatesWhilePublisherIsActive) {
+    const auto                       topic = "drone/test/lifecycle/" + std::to_string(getpid());
+    ZenohPublisher<ZenohTestPayload> pub(topic);
+    ASSERT_TRUE(pub.is_ready());
+
+    const ZenohTestPayload sent{42};
+    std::atomic<bool>      stop{false};
+    std::thread            publisher([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            pub.publish(sent);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+
+    constexpr int kRecreations = 32;
+    int           delivered    = 0;
+    for (; delivered < kRecreations; ++delivered) {
+        ZenohSubscriber<ZenohTestPayload> sub(topic, false);
+        ZenohTestPayload                  received;
+        if (!sub.is_connected() || !poll_receive(sub, received)) {
+            break;
+        }
+        EXPECT_EQ(received.id, sent.id);
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    publisher.join();
+    EXPECT_EQ(delivered, kRecreations);
 }
 
 // ---------------------------------------------------------------------------

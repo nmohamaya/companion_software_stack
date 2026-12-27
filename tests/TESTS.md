@@ -197,17 +197,17 @@ SHM zero-copy, and session management.  Tests are split into *always-compiled*
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `ZenohSession` | 7 | Singleton lifecycle, SHM pool allocation, `is_open()` |
-| `ZenohPublisher` | 8 | Topic name, readiness, SHM vs bytes publish paths |
-| `ZenohSubscriber` | 6 | Connection, receive, topic name, callback delivery |
-| `ZenohPubSub` | 9 | End-to-end pub/sub round-trips for all IPC message types |
-| `ZenohMessageBus` | 10 | Bus factory, advertise, subscribe, lazy subscribe |
-| `ZenohTopicMapping` | 6 | Key-expression generation from IPC keys |
-| `ZenohMigration` | 4 | SHM ↔ Zenoh migration compatibility |
-| `ZenohShmProvider` | 6 | SHM buffer allocation, zero-copy semantics |
-| `ZenohShmPublish` | 5 | Zero-copy SHM publish path (>64 KB payloads) |
-| `ZenohServiceChannel` | 5 | Zenoh queryable service request/response |
-| `MessageBusFactory` | 4 | Config-driven bus creation (`"shm"` vs `"zenoh"`) |
+| `ZenohSession` | 1 | Session opens on demand |
+| `ZenohPublisher` | 1 | Topic name and publisher readiness |
+| `ZenohSubscriber` | 2 | Connection, topic name, and repeated delivery across teardown |
+| `ZenohPubSub` | 6 | Round trips, independent topics, and idle receive |
+| `ZenohMessageBus` | 4 | Advertise, subscribe, lazy subscribe, and factory round trip |
+| `ZenohTopicMapping` | 15 | Key-expression generation from IPC keys |
+| `ZenohMigration` | 13 | Message round trips, concurrent channels, and high-rate publishing |
+| `ZenohShmProvider` | 4 | SHM buffer allocation, provider readiness, and pool size |
+| `ZenohShmPublish` | 6 | Bytes and SHM publish paths, including sustained video |
+| `ZenohServiceChannel` | 12 | Zenoh queryable service request and response |
+| `MessageBusFactory` | 7 | Backend selection and publisher, subscriber, and service creation |
 
 **Key files under test:** `ipc/zenoh_message_bus.h`, `ipc/zenoh_publisher.h`, `ipc/zenoh_subscriber.h`, `ipc/zenoh_session.h`, `ipc/zenoh_service_client.h`, `ipc/zenoh_service_server.h`, `ipc/message_bus_factory.h`
 
