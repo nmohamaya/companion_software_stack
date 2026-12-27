@@ -646,6 +646,12 @@ int main(int argc, char* argv[]) {
                             gazebo_stats_topic);
             return 1;
         }
+        constexpr auto kGazeboClockStartupTimeout = std::chrono::seconds(5);
+        if (!gazebo_progress_clock->wait_for_first_sample(kGazeboClockStartupTimeout)) {
+            DRONE_LOG_ERROR("[StuckDetector] No valid Gazebo time from '{}' within {}s",
+                            gazebo_stats_topic, kGazeboClockStartupTimeout.count());
+            return 1;
+        }
         tick_cfg.stuck_uses_gazebo_time = true;
         DRONE_LOG_INFO("[StuckDetector] Navigation progress uses Gazebo stats '{}'",
                        gazebo_stats_topic);

@@ -118,12 +118,13 @@ protected:
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
     void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick,
-                 PreflightReadiness                      preflight   = {true, true},
-                 std::optional<StuckDetector::TimePoint> gazebo_time = std::nullopt) {
+                 PreflightReadiness                      preflight    = {true, true},
+                 std::optional<StuckDetector::TimePoint> gazebo_time  = std::nullopt,
+                 IGridPlanner*                           grid_planner = nullptr) {
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
 
-        tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
+        tick.tick(fsm, pose, fc_state, objects, *planner_, grid_planner, *avoider_, obstacle_layer,
                   traj_pub, payload_pub, send_fc, 0, diag, preflight, gazebo_time);
     }
 
@@ -1646,6 +1647,11 @@ TEST_F(MissionStateTickTest, GazeboClockLossAndResetRestartProgressWindows) {
                 StuckDetector::TimePoint{std::chrono::milliseconds{sim_ms}});
     };
 
+    do_tick(pose, fc, tick);
+    ASSERT_FALSE(traj_pub.messages().empty());
+    EXPECT_FLOAT_EQ(traj_pub.messages().back().velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(traj_pub.messages().back().target_x, 5.0f);
+
     drive(100'000);
     drive(102'000);
     drive(1000);  // Reset the simulator clock during the progress window.
@@ -1657,23 +1663,61 @@ TEST_F(MissionStateTickTest, GazeboClockLossAndResetRestartProgressWindows) {
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
     drive(102'500);
     ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
-    drive(103'000);
+}
 
-    do_tick(pose, fc, tick);  // Loss during backoff holds the current pose.
-    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
-    ASSERT_FALSE(traj_pub.messages().empty());
-    const auto& hold = traj_pub.messages().back();
-    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
-    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
-    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
-    EXPECT_FLOAT_EQ(hold.target_x, 5.0f);
+class MissionStateTickInterruptedRecoveryTest
+    : public MissionStateTickTest
+    , public testing::WithParamInterface<bool> {};
+
+TEST_P(MissionStateTickInterruptedRecoveryTest, InterruptedBackoffHoldsAndReplans) {
+    config.stuck_uses_gazebo_time = true;
+    MissionStateTick tick(config);
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    const auto pose         = make_pose(5, 5, 5);
+    const auto fc           = make_fc(true, 5.0f);
+    auto*      grid_planner = dynamic_cast<GridPlannerBase*>(planner_.get());
+    ASSERT_NE(grid_planner, nullptr);
+
+    const auto drive = [&](int sim_ms) {
+        do_tick(pose, fc, tick, {true, true},
+                StuckDetector::TimePoint{std::chrono::milliseconds{sim_ms}}, grid_planner);
+    };
 
     drive(0);
-    drive(1900);
-    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
-    drive(2000);
+    drive(2500);
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    drive(4400);  // Only 100 ms of the original backoff remains.
+    ASSERT_LT(traj_pub.messages().back().velocity_x, 0.0f);
+    ASSERT_FALSE(grid_planner->cached_path().empty());
+
+    const bool rewind = GetParam();
+    if (rewind) {
+        drive(0);
+    } else {
+        do_tick(pose, fc, tick, {true, true}, std::nullopt, grid_planner);
+    }
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE);
+    EXPECT_TRUE(grid_planner->cached_path().empty());
+    EXPECT_FLOAT_EQ(traj_pub.messages().back().velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(traj_pub.messages().back().target_x, 5.0f);
+
+    if (!rewind) {
+        // The position hold stays anchored while there are no clock samples.
+        do_tick(make_pose(5.2f, 5, 5), fc, tick, {true, true}, std::nullopt, grid_planner);
+        EXPECT_FLOAT_EQ(traj_pub.messages().back().velocity_x, 0.0f);
+        EXPECT_FLOAT_EQ(traj_pub.messages().back().target_x, 5.0f);
+    }
+    drive(rewind ? 100 : 5000);
     EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+    EXPECT_GT(traj_pub.messages().back().velocity_x, 0.0f);
+    EXPECT_FALSE(grid_planner->cached_path().empty());
 }
+
+INSTANTIATE_TEST_SUITE_P(ClockDiscontinuity, MissionStateTickInterruptedRecoveryTest,
+                         testing::Bool(), [](const testing::TestParamInfo<bool>& p) {
+                             return p.param ? "Rewind" : "MissingSample";
+                         });
 
 // ═══════════════════════════════════════════════════════════
 // NAVIGATE_UNSTUCK: zero-velocity entry commands hover, not garbage

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -30,11 +31,23 @@ public:
                     time.sec() > (std::numeric_limits<int64_t>::max() - ns) / kNsPerSecond) {
                     return;
                 }
-                std::lock_guard<std::mutex> lock(state->mutex);
-                state->sim_time =
-                    Clock::time_point{std::chrono::nanoseconds{time.sec() * kNsPerSecond + ns}};
-                state->received_at = Clock::now();
+                bool first_sample;
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    first_sample = !state->sim_time;
+                    state->sim_time =
+                        Clock::time_point{std::chrono::nanoseconds{time.sec() * kNsPerSecond + ns}};
+                    state->received_at = Clock::now();
+                }
+                if (first_sample) state->first_sample_ready.notify_all();
             });
+    }
+
+    /// Subscription registration can succeed before a publisher exists.
+    [[nodiscard]] bool wait_for_first_sample(Clock::duration timeout) const {
+        std::unique_lock<std::mutex> lock(state_->mutex);
+        return state_->first_sample_ready.wait_for(lock, timeout,
+                                                   [this] { return state_->sim_time.has_value(); });
     }
 
     [[nodiscard]] std::optional<Clock::time_point> latest() const {
@@ -49,6 +62,7 @@ private:
 
     struct State {
         std::mutex                       mutex;
+        std::condition_variable          first_sample_ready;
         std::optional<Clock::time_point> sim_time;
         Clock::time_point                received_at{};
     };

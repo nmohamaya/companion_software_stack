@@ -723,7 +723,12 @@ escalation-only policy (never downgrade from a previously applied action).
 
 ---
 
-### test_mission_state_tick.cpp — 67 tests
+### test_gazebo_progress_clock.cpp — 2 tests
+
+In Gazebo-enabled builds, verify that the startup wait expires without a
+publisher and accepts a valid first sample from a delayed publisher.
+
+### test_mission_state_tick.cpp — 69 tests
 
 **What it tests:** `MissionStateTick` — per-tick FSM logic for all mission
 states (PREFLIGHT, TAKEOFF, NAVIGATE, NAVIGATE_UNSTUCK, RTL, LAND) with
@@ -751,6 +756,7 @@ cases.
 | `MissionStateTickPreflightTimeoutConfigTest` | 1 | `preflight_timeout_s = 0` disables the escalation entirely (legacy hold-forever behaviour preserved for headless dev configs + unit-test fixtures). |
 | `MissionStateTickUnstuckTest` | 2 | NAVIGATE_UNSTUCK escalation behaviour (#503) |
 | `MissionStateTickTest` | 2 | Gazebo time drives progress and backoff while paused, missing, and reset samples preserve steady command timestamps and recovery holds (#890) |
+| `MissionStateTickInterruptedRecoveryTest` | 2 | A missing or rewound Gazebo clock interrupts a near-expired backoff, holds position, and replans once time returns (#890) |
 | `Issue624YawRefreshTest` | 2 | Post-avoider yaw-towards-velocity refresh (#624) |
 
 **Key files under test:** `planner/mission_state_tick.h`

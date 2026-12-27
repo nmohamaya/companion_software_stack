@@ -250,9 +250,12 @@ for the stuck detection window and the backoff duration. Leave it empty for
 hardware and other backends. IPC timestamps, connection checks, and watchdogs
 continue to use steady time.
 
-When simulation time pauses, the progress window stops advancing. A reset or
-an unavailable feed clears progress history. During backoff the planner holds
-position while the feed is unavailable.
+The planner waits up to five steady-clock seconds for a valid first sample
+before starting with this option. If the feed goes silent or the clock rewinds
+during navigation, the planner holds position and clears progress history.
+An interrupted backoff ends, and navigation replans when valid time returns.
+During a simulator pause with a live feed, the progress window stops
+advancing.
 
 ### Obstacle Avoider (`mission_planner.obstacle_avoidance.*`)
 
