@@ -216,12 +216,9 @@ public:
         // Track nearest active obstacle for the path-aware bypass hysteresis
         // (Issue #503).  Only updated when an obstacle is within influence.
         float min_active_dist = std::numeric_limits<float>::infinity();
-        // Direction vector from drone to the nearest active obstacle —
-        // captured for Issue #513's brake arbitration.  Unit-less; normalised
-        // only when we actually use it.
-        float nearest_dx = 0.0f;
-        float nearest_dy = 0.0f;
-        float nearest_dz = 0.0f;
+        // Preserve the object and predicted centroid used by brake arbitration.
+        const drone::ipc::DetectedObject* nearest_object = nullptr;
+        std::array<float, 3>              nearest_position{};
 
         for (uint32_t i = 0; i < objects.num_objects; ++i) {
             const auto& obj = objects.objects[i];
@@ -267,10 +264,9 @@ public:
                 dist > avoider_constants::kMinDistGateM) {
                 ++active;
                 if (dist < min_active_dist) {
-                    min_active_dist = dist;
-                    nearest_dx      = dx;
-                    nearest_dy      = dy;
-                    nearest_dz      = dz;
+                    min_active_dist  = dist;
+                    nearest_object   = &obj;
+                    nearest_position = {ox, oy, oz};
                 }
                 // Inverse-square repulsive force (decays with distance)
                 float repulsion = config_.repulsive_gain_per_class[ci] / (dist * dist);
@@ -413,9 +409,9 @@ public:
             std::isfinite(min_active_dist) && min_active_dist > avoider_constants::kMinDistGateM &&
             config_.min_distance_m > 0.0f) {
             const float inv = 1.0f / min_active_dist;
-            const float nx  = nearest_dx * inv;
-            const float ny  = nearest_dy * inv;
-            const float nz  = nearest_dz * inv;
+            const float nx  = (nearest_position[0] - drone_x) * inv;
+            const float ny  = (nearest_position[1] - drone_y) * inv;
+            const float nz  = (nearest_position[2] - drone_z) * inv;
             // (1) Cancel component heading INTO the obstacle.
             v_toward = cmd.velocity_x * nx + cmd.velocity_y * ny + cmd.velocity_z * nz;
             if (v_toward > 0.0f) {
@@ -471,13 +467,20 @@ public:
                 // ticks the three defaults (0, 0.0, 1.0) aren't informative.  This
                 // saves one fmt::format + alloc per active tick when the brake is
                 // idle (PR #617 perf review).
-                if (brake_applied || brake_scale < 1.0f) {
+                if (nearest_object && (brake_applied || brake_scale < 1.0f)) {
+                    const char* source =
+                        nearest_object->has_camera
+                            ? (nearest_object->has_radar ? "camera+radar" : "camera")
+                            : (nearest_object->has_radar ? "radar" : "unspecified");
                     DRONE_LOG_INFO("[Avoider] considered={} active={} |delta|={:.2f} m/s "
                                    "path_aware_strip={} close_regime={} brake={} v_toward={:.2f} "
-                                   "scale={:.2f}",
+                                   "scale={:.2f} track_id={} source={} "
+                                   "predicted_world_m=({:.3f},{:.3f},{:.3f}) distance_m={:.3f}",
                                    considered, active, delta_mag, path_aware_strip_count,
                                    close_regime_active_.load(std::memory_order_relaxed) ? 1 : 0,
-                                   brake_applied ? 1 : 0, v_toward, brake_scale);
+                                   brake_applied ? 1 : 0, v_toward, brake_scale,
+                                   nearest_object->track_id, source, nearest_position[0],
+                                   nearest_position[1], nearest_position[2], min_active_dist);
                 } else {
                     DRONE_LOG_INFO("[Avoider] considered={} active={} |delta|={:.2f} m/s "
                                    "path_aware_strip={} close_regime={}",
