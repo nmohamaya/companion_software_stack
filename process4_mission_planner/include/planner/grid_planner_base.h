@@ -420,52 +420,25 @@ public:
                     "dot={:.2f} path_pts={} search={:.0f}ms",
                     path_dx, path_dy, goal_dx, goal_dy, dot, search_path.size(), replan_ms);
 
-                // Reject backward paths — when the first step points away from
-                // the goal (dot < 0) and we have a usable cached path, keep the
-                // old path rather than flying in the wrong direction (Issue #237).
-                if (dot < 0.0f && !cached_path_.empty()) {
+                // Keep a clear cached path to avoid oscillations on a backward
+                // first step (#237). A blocked or exhausted path cannot be reused.
+                if (dot < 0.0f && remaining_cached_path_clear()) {
                     DRONE_LOG_WARN("[PlanBase] Rejecting backward path (dot={:.2f}) — "
-                                   "keeping cached path ({} pts, idx {})",
+                                   "keeping clear cached path ({} pts, idx {})",
                                    dot, cached_path_.size(), path_index_);
                     last_plan_time_ = now;  // wait for next replan cycle
                 } else {
+                    if (dot < 0.0f) {
+                        DRONE_LOG_INFO(
+                            "[PlanBase] Accepting backward detour — no usable cached path");
+                    }
                     cached_path_     = std::move(search_path);
                     path_index_      = 1;  // skip start cell
                     last_plan_time_  = now;
                     direct_fallback_ = false;
                 }
             } else {
-                // Issue #698 — validate the cached path against the CURRENT
-                // grid before reusing it.  Old behaviour: if D*Lite fails
-                // we keep following whatever path was last computed.  But
-                // the grid may have changed since then — newly-promoted
-                // static cells (e.g. a cube the camera just confirmed) may
-                // now sit ON the cached path, and "follow it anyway" would
-                // route the drone straight into the obstacle.  Scenario 33
-                // run 2026-05-03_140302_ABORTED logged 82 stale-cached-path
-                // reuses; the drone collided with both pillar_01 and a
-                // TemplateCube whose cells were in static_occupied_ at the
-                // moment the planner was still following the old path.
-                //
-                // Walk the remaining cached path and check each cell for
-                // current occupancy.  If ANY remaining cell is now an
-                // obstacle, drop the cached path → fall through to hover.
-                bool cached_path_clear = !cached_path_.empty();
-                if (cached_path_clear) {
-                    for (size_t i = path_index_; i < cached_path_.size(); ++i) {
-                        const auto&    wp = cached_path_[i];
-                        const GridCell c  = grid_.world_to_grid(wp[0], wp[1], wp[2]);
-                        if (grid_.is_occupied(c)) {
-                            cached_path_clear = false;
-                            DRONE_LOG_WARN("[PlanBase] Cached path now blocked at idx {} "
-                                           "(world ({:.1f},{:.1f},{:.1f})) — dropping cache, "
-                                           "falling back to hover",
-                                           i, wp[0], wp[1], wp[2]);
-                            break;
-                        }
-                    }
-                }
-                if (cached_path_clear) {
+                if (remaining_cached_path_clear()) {
                     // Cached path is still valid — keep following it.
                     direct_fallback_ = false;
                     last_plan_time_  = now;  // avoid hammering failed replans
@@ -664,6 +637,21 @@ protected:
     OccupancyGrid3D   grid_;
 
 private:
+    /// Validate only the untraversed suffix against the current grid (#698, #881).
+    [[nodiscard]] bool remaining_cached_path_clear() const {
+        if (path_index_ >= cached_path_.size()) return false;
+        for (size_t i = path_index_; i < cached_path_.size(); ++i) {
+            const auto& wp = cached_path_[i];
+            if (grid_.is_occupied(grid_.world_to_grid(wp[0], wp[1], wp[2]))) {
+                DRONE_LOG_WARN("[PlanBase] Cannot reuse cached path — blocked at idx {} "
+                               "(world ({:.1f},{:.1f},{:.1f}))",
+                               i, wp[0], wp[1], wp[2]);
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Single source of truth for target-change detection.  Called from
     /// plan() to force a replan and from snap_goal() to invalidate the snap
     /// cache.  Compares against stored last_target_ and returns true if the
