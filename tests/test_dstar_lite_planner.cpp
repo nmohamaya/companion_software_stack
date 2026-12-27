@@ -10,6 +10,7 @@
 #include <cmath>
 #include <memory>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1585,51 +1586,61 @@ private:
     }
 };
 
-class CachedPathValidationTest : public testing::TestWithParam<bool> {
+GridPlannerConfig cached_path_test_config() {
+    GridPlannerConfig config;
+    config.resolution_m       = 1.0f;
+    config.grid_extent_m      = 14.0f;
+    config.inflation_radius_m = 0.5f;
+    config.smoothing_alpha    = 1.0f;
+    config.look_ahead_m       = 0.0f;
+    config.replan_interval_s  = 0.0f;
+    return config;
+}
+
+class CachedPathValidationTest : public testing::TestWithParam<std::tuple<bool, bool>> {
 protected:
     void SetUp() override {
+        blocked               = std::get<0>(GetParam());
+        const float initial_z = std::get<1>(GetParam()) ? 3.0f : 2.0f;
+        pose.translation[2]   = initial_z;
         for (int x = 0; x <= 8; ++x) {
-            straight_path.push_back({static_cast<float>(x), 0.0f, 0.0f});
+            straight_path.push_back({static_cast<float>(x), 0.0f, initial_z});
         }
         planner.next_path = straight_path;
         ASSERT_TRUE(planner.plan(pose, target).valid);
         ASSERT_EQ(planner.cached_path(), straight_path);
 
-        if (GetParam()) {
+        pose.translation[2] = 2.0;
+        if (blocked) {
             planner.add_static_obstacle(4.0f, 0.0f, 0.1f, 1.0f);
             const auto& grid = planner.grid();
-            ASSERT_TRUE(grid.is_occupied(grid.world_to_grid(4.0f, 0.0f, 0.0f)));
-            ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(0.0f, 0.0f, 0.0f)));
-            ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(8.0f, 0.0f, 0.0f)));
+            ASSERT_TRUE(grid.is_occupied(grid.world_to_grid(4.0f, 0.0f, 2.0f)));
+            ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(0.0f, 0.0f, 2.0f)));
+            ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(8.0f, 0.0f, 2.0f)));
+            if (initial_z > 2.0f) {
+                ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(4.0f, 0.0f, initial_z)));
+            }
         }
     }
 
-    PrescribedPathPlanner             planner{[] {
-        GridPlannerConfig config;
-        config.resolution_m       = 1.0f;
-        config.grid_extent_m      = 10.0f;
-        config.inflation_radius_m = 0.5f;
-        config.smoothing_alpha    = 1.0f;
-        config.look_ahead_m       = 0.0f;
-        config.replan_interval_s  = 0.0f;
-        return config;
-    }()};
+    PrescribedPathPlanner             planner{cached_path_test_config()};
     drone::ipc::Pose                  pose{};
-    Waypoint                          target{8.0f, 0.0f, 0.0f, 0.0f, 2.0f, 3.0f, false};
+    Waypoint                          target{8.0f, 0.0f, 2.0f, 0.0f, 2.0f, 3.0f, false};
+    bool                              blocked = false;
     std::vector<std::array<float, 3>> straight_path;
 };
 
 TEST_P(CachedPathValidationTest, BackwardDetourReplacesOnlyBlockedCache) {
-    planner.next_path = {{0, 0, 0}, {-1, 0, 0}, {-1, 1, 0}, {-1, 2, 0}, {0, 3, 0},
-                         {1, 4, 0}, {2, 4, 0},  {3, 4, 0},  {4, 4, 0},  {5, 4, 0},
-                         {6, 4, 0}, {7, 3, 0},  {8, 2, 0},  {8, 1, 0},  {8, 0, 0}};
+    planner.next_path = {{0, 0, 2}, {-1, 0, 2}, {-1, 1, 2}, {-1, 2, 2}, {0, 3, 2},
+                         {1, 4, 2}, {2, 4, 2},  {3, 4, 2},  {4, 4, 2},  {5, 4, 2},
+                         {6, 4, 2}, {7, 3, 2},  {8, 2, 2},  {8, 1, 2},  {8, 0, 2}};
     const auto& grid  = planner.grid();
     for (const auto& wp : planner.next_path) {
         ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(wp[0], wp[1], wp[2])));
     }
     ASSERT_TRUE(planner.plan(pose, target).valid);
     ASSERT_EQ(planner.search_calls, 2);
-    EXPECT_EQ(planner.cached_path(), GetParam() ? planner.next_path : straight_path);
+    EXPECT_EQ(planner.cached_path(), blocked ? planner.next_path : straight_path);
     EXPECT_FALSE(planner.using_direct_fallback());
     EXPECT_EQ(planner.hover_fallback_count(), 0u);
 }
@@ -1639,8 +1650,8 @@ TEST_P(CachedPathValidationTest, FailedSearchHoversOnlyWithBlockedCache) {
     const auto command = planner.plan(pose, target);
     ASSERT_TRUE(command.valid);
     ASSERT_EQ(planner.search_calls, 2);
-    EXPECT_EQ(planner.using_direct_fallback(), GetParam());
-    if (GetParam()) {
+    EXPECT_EQ(planner.using_direct_fallback(), blocked);
+    if (blocked) {
         EXPECT_TRUE(planner.cached_path().empty());
         EXPECT_EQ(planner.hover_fallback_count(), 1u);
         EXPECT_FLOAT_EQ(command.velocity_x, 0.0f);
@@ -1651,9 +1662,59 @@ TEST_P(CachedPathValidationTest, FailedSearchHoversOnlyWithBlockedCache) {
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Occupancy, CachedPathValidationTest, testing::Bool(),
+INSTANTIATE_TEST_SUITE_P(Occupancy, CachedPathValidationTest,
+                         testing::Combine(testing::Bool(), testing::Bool()),
+                         [](const testing::TestParamInfo<std::tuple<bool, bool>>& param) {
+                             return std::string(std::get<0>(param.param) ? "Blocked" : "Clear") +
+                                    (std::get<1>(param.param) ? "AfterDescent" : "OnSamePlane");
+                         });
+
+class ConsumedSnapPathTest : public testing::TestWithParam<bool> {};
+
+TEST_P(ConsumedSnapPathTest, ReplanUsesNewSnapAfterReachingOldEndpoint) {
+    PrescribedPathPlanner planner(cached_path_test_config());
+    planner.add_static_obstacle(8.0f, 0.0f, 0.1f, 1.0f);
+    drone::ipc::Pose           pose{};
+    const Waypoint             target{8.0f, 0.0f, 0.0f, 0.0f, 2.0f, 3.0f, false};
+    const std::array<float, 3> old_snap{8.0f, 3.0f, 0.0f};
+    const std::array<float, 3> new_snap{11.0f, 0.0f, 0.0f};
+
+    const std::vector<std::array<float, 3>> old_path{{0, 0, 0}, old_snap};
+    planner.next_path = old_path;
+    ASSERT_TRUE(planner.plan(pose, target).valid);
+    ASSERT_EQ(planner.snapped_goal_xyz(), old_snap);
+    ASSERT_EQ(planner.cached_path(), old_path);
+
+    pose.translation[0] = old_snap[0];
+    pose.translation[1] = old_snap[1];
+    planner.next_path.clear();
+    const auto arrived = planner.plan(pose, target);
+    ASSERT_TRUE(arrived.valid);
+    ASSERT_EQ(planner.cached_path(), old_path);
+    EXPECT_FALSE(planner.using_direct_fallback());
+    EXPECT_FLOAT_EQ(arrived.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(arrived.velocity_y, 0.0f);
+
+    // Updating the map invalidates the snap without blocking the old endpoint.
+    planner.add_static_obstacle(-8.0f, 0.0f, 0.1f, 1.0f);
+    const auto& grid = planner.grid();
+    ASSERT_FALSE(grid.is_occupied(grid.world_to_grid(old_snap[0], old_snap[1], old_snap[2])));
+    const bool detour_found = GetParam();
+    if (detour_found) {
+        planner.next_path = {old_snap,   {8, 4, 0},  {9, 4, 0},  {10, 4, 0}, {11, 4, 0},
+                             {11, 3, 0}, {11, 2, 0}, {11, 1, 0}, new_snap};
+    }
+
+    ASSERT_TRUE(planner.plan(pose, target).valid);
+    ASSERT_EQ(planner.search_calls, 3);
+    ASSERT_EQ(planner.snapped_goal_xyz(), new_snap);
+    EXPECT_EQ(planner.cached_path(), planner.next_path);
+    EXPECT_EQ(planner.using_direct_fallback(), !detour_found);
+}
+
+INSTANTIATE_TEST_SUITE_P(SearchOutcome, ConsumedSnapPathTest, testing::Bool(),
                          [](const testing::TestParamInfo<bool>& param) {
-                             return param.param ? "Blocked" : "Clear";
+                             return param.param ? "BackwardDetour" : "SearchFailed";
                          });
 
 }  // namespace

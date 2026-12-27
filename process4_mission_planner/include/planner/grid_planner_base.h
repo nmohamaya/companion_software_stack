@@ -422,7 +422,7 @@ public:
 
                 // Keep a clear cached path to avoid oscillations on a backward
                 // first step (#237). A blocked or exhausted path cannot be reused.
-                if (dot < 0.0f && remaining_cached_path_clear()) {
+                if (dot < 0.0f && can_reuse_cached_path(px, py, pz, goal)) {
                     DRONE_LOG_WARN("[PlanBase] Rejecting backward path (dot={:.2f}) — "
                                    "keeping clear cached path ({} pts, idx {})",
                                    dot, cached_path_.size(), path_index_);
@@ -438,7 +438,7 @@ public:
                     direct_fallback_ = false;
                 }
             } else {
-                if (remaining_cached_path_clear()) {
+                if (can_reuse_cached_path(px, py, pz, goal)) {
                     // Cached path is still valid — keep following it.
                     direct_fallback_ = false;
                     last_plan_time_  = now;  // avoid hammering failed replans
@@ -535,7 +535,7 @@ public:
         float dist_xy = std::sqrt(dx * dx + dy * dy);
 
         float raw_vx = 0.0f, raw_vy = 0.0f, raw_vz = 0.0f;
-        if (dist_xy > 0.01f) {
+        if (dist_xy > kHorizontalStopDistanceM) {
             float speed = std::min(config_.path_speed_mps, target.speed);
             if (dist_xy < config_.ramp_dist_m && path_index_ + 1 >= cached_path_.size()) {
                 speed = config_.min_speed_mps +
@@ -637,15 +637,32 @@ protected:
     OccupancyGrid3D   grid_;
 
 private:
-    /// Validate only the untraversed suffix against the current grid (#698, #881).
-    [[nodiscard]] bool remaining_cached_path_clear() const {
+    static constexpr float kHorizontalStopDistanceM = 0.01f;
+
+    /// Validate the untraversed suffix on the current flight plane (#698, #881).
+    [[nodiscard]] bool can_reuse_cached_path(float px, float py, float pz,
+                                             const GridCell& goal) const {
         if (path_index_ >= cached_path_.size()) return false;
+
+        // Both followers leave the index on the final point. A reached endpoint
+        // is usable while holding at the same goal, but cannot take us to a new snap.
+        const auto& endpoint = cached_path_.back();
+        if (path_index_ == cached_path_.size() - 1 &&
+            std::hypot(endpoint[0] - px, endpoint[1] - py) <= kHorizontalStopDistanceM &&
+            grid_.world_to_grid(endpoint[0], endpoint[1], pz) != goal) {
+            DRONE_LOG_WARN("[PlanBase] Cannot reuse cached path — reached endpoint "
+                           "({:.1f},{:.1f}) before the goal changed",
+                           endpoint[0], endpoint[1]);
+            return false;
+        }
+
+        // The follower takes XY from the cache and controls altitude separately.
         for (size_t i = path_index_; i < cached_path_.size(); ++i) {
             const auto& wp = cached_path_[i];
-            if (grid_.is_occupied(grid_.world_to_grid(wp[0], wp[1], wp[2]))) {
+            if (grid_.is_occupied(grid_.world_to_grid(wp[0], wp[1], pz))) {
                 DRONE_LOG_WARN("[PlanBase] Cannot reuse cached path — blocked at idx {} "
                                "(world ({:.1f},{:.1f},{:.1f}))",
-                               i, wp[0], wp[1], wp[2]);
+                               i, wp[0], wp[1], pz);
                 return false;
             }
         }

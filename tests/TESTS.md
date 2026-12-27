@@ -834,7 +834,7 @@ clamp + AABB-aware distance) after empirical sweep showed Cosys scenario 33 pass
 
 ---
 
-### test_dstar_lite_planner.cpp — 119 tests
+### test_dstar_lite_planner.cpp — 125 tests
 
 **What it tests:** D* Lite incremental path planner — occupancy grid basics (including
 Issue #635 static-cell TTL + Issue #636 promotion-state reset + HD-map immunity + radar
@@ -859,7 +859,8 @@ hover-fallback counter (Issue #645), and pure-pursuit look-ahead.
 | `DStarLiteQueueTest` | 3 | Large grid with obstacles completes within timeout, incremental replan after obstacle insertion, planner returns valid cmd while meeting timing budget |
 | `DStarLiteZBandTest` | 4 | Z-band constraint reduces search space, disabled Z-band searches full 3D, different start/goal altitudes compute correct band, km reinit prevents key churn after drone movement |
 | `PathPlannerFactory` | 2 | Factory creates D* Lite, unknown backend throws |
-| `CachedPathValidationTest` | 4 | Clear and blocked cache with backward detours and failed searches (#881) |
+| `CachedPathValidationTest` | 8 | Clear and blocked cache with backward detours and failed searches, both on the same plane and after descent (#881) |
+| `ConsumedSnapPathTest` | 2 | After arrival at the old snap, accept a backward detour to the new snap or hover if the search fails (#881) |
 | `Issue821PlannerDiag` | 3 | No-path result increments the no-path counter; the shadow-A* probe leaves the returned trajectory byte-identical (diagnostics on vs off → identical `valid`/velocity/`target_yaw`/`yaw_rate`); goal-flip counts as a re-init |
 | `Issue824FloodGuard` | 3 | Checks the optional radius cap and verifies the default route clears a large single-track radar obstacle |
 
