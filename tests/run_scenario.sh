@@ -434,8 +434,13 @@ cleanup_scenario() {
         SCENARIO_LOG_DIR=$(abort_run_dir "$SCENARIO_LOG_DIR")
     fi
     if [[ -n "$LAUNCHER_PID" ]] && kill -0 "$LAUNCHER_PID" 2>/dev/null; then
-        kill -SIGINT "$LAUNCHER_PID" 2>/dev/null || true
-        sleep 2
+        # A shell started in the background can inherit an ignored SIGINT.
+        # Let the launcher forward its shutdown signal and flush process reports.
+        kill -SIGTERM "$LAUNCHER_PID" 2>/dev/null || true
+        for _ in {1..50}; do
+            kill -0 "$LAUNCHER_PID" 2>/dev/null || break
+            sleep 0.1
+        done
         if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
             kill -SIGKILL "$LAUNCHER_PID" 2>/dev/null || true
         fi
