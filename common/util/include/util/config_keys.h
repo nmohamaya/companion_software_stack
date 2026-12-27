@@ -647,6 +647,8 @@ inline constexpr const char* BACKOFF_DURATION_S =
     "mission_planner.stuck_detector.backoff_duration_s";
 inline constexpr const char* BACKOFF_SPEED_MPS = "mission_planner.stuck_detector.backoff_speed_mps";
 inline constexpr const char* MAX_STUCK_COUNT   = "mission_planner.stuck_detector.max_stuck_count";
+inline constexpr const char* GAZEBO_STATS_TOPIC =
+    "mission_planner.stuck_detector.gazebo_stats_topic";
 }  // namespace stuck_detector
 
 }  // namespace mission_planner

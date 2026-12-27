@@ -723,7 +723,7 @@ escalation-only policy (never downgrade from a previously applied action).
 
 ---
 
-### test_mission_state_tick.cpp — 65 tests
+### test_mission_state_tick.cpp — 67 tests
 
 **What it tests:** `MissionStateTick` — per-tick FSM logic for all mission
 states (PREFLIGHT, TAKEOFF, NAVIGATE, NAVIGATE_UNSTUCK, RTL, LAND) with
@@ -750,6 +750,7 @@ cases.
 | `MissionStateTickPreflightTimeoutTest` | 6 | **Issue #718 — PREFLIGHT timeout escalation**: Layer 1 (`armable` never stably true) AND Layer 4 (post-ARM attitude/velocity never settle) both trigger DISARM + FSM → IDLE + single-shot `FAULT_FC_PREFLIGHT_TIMEOUT` event after `preflight_timeout_s` wall-clock; WARN-log fires at `preflight_warn_s` before the timeout (escalation runway visibility); fast recovery (ARM fires within budget) does NOT trigger the timeout; the timeout WINS the timeout-vs-ARM race when both conditions are satisfied in the same tick (safety-first ordering); re-entry to PREFLIGHT after a prior timeout starts a fresh timer (outer-tick state-exit detector reset path). Drives all timing via `ScopedMockClock`. |
 | `MissionStateTickPreflightTimeoutConfigTest` | 1 | `preflight_timeout_s = 0` disables the escalation entirely (legacy hold-forever behaviour preserved for headless dev configs + unit-test fixtures). |
 | `MissionStateTickUnstuckTest` | 2 | NAVIGATE_UNSTUCK escalation behaviour (#503) |
+| `MissionStateTickTest` | 2 | Gazebo time drives progress and backoff while paused, missing, and reset samples preserve steady command timestamps and recovery holds (#890) |
 | `Issue624YawRefreshTest` | 2 | Post-avoider yaw-towards-velocity refresh (#624) |
 
 **Key files under test:** `planner/mission_state_tick.h`

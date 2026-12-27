@@ -118,12 +118,13 @@ protected:
         create_obstacle_avoider("potential_field_3d", 5.0f, 2.0f).value();
 
     void do_tick(const Pose& pose, const FCState& fc_state, MissionStateTick& tick,
-                 PreflightReadiness preflight = {true, true}) {
+                 PreflightReadiness                      preflight   = {true, true},
+                 std::optional<StuckDetector::TimePoint> gazebo_time = std::nullopt) {
         DetectedObjectList            objects{};
         drone::util::FrameDiagnostics diag(0);
 
         tick.tick(fsm, pose, fc_state, objects, *planner_, nullptr, *avoider_, obstacle_layer,
-                  traj_pub, payload_pub, send_fc, 0, diag, preflight);
+                  traj_pub, payload_pub, send_fc, 0, diag, preflight, gazebo_time);
     }
 
     void do_tick(const Pose& pose, FCState fc_state) {
@@ -1600,6 +1601,78 @@ TEST(MissionStateTickUnstuckTest, NavigateTickDetectsStuckAndTransitions) {
         << "tick_navigate should auto-transition to NAVIGATE_UNSTUCK when the "
            "drone is stationary and is_stuck() fires — this was the P1 coverage "
            "gap flagged in the #503 review round.";
+}
+
+TEST_F(MissionStateTickTest, GazeboClockDrivesStuckAndBackoffButNotCommandTimestamps) {
+    config.stuck_uses_gazebo_time = true;
+    MissionStateTick tick(config);
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    const auto pose  = make_pose(5, 5, 5);
+    const auto fc    = make_fc(true, 5.0f);
+    const auto drive = [&](int sim_ms) {
+        do_tick(pose, fc, tick, {true, true},
+                StuckDetector::TimePoint{std::chrono::milliseconds{sim_ms}});
+    };
+
+    drive(0);
+    for (int i = 0; i < 10; ++i) drive(0);
+    drive(2300);
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE);
+    drive(2500);
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+
+    const auto before_wall = drone::util::SteadyClock{}.now_ns();
+    drive(2500);
+    drive(4400);
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    ASSERT_FALSE(traj_pub.messages().empty());
+    EXPECT_GE(traj_pub.messages().back().timestamp_ns, before_wall);
+    EXPECT_LE(traj_pub.messages().back().timestamp_ns, drone::util::SteadyClock{}.now_ns());
+
+    drive(4500);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+}
+
+TEST_F(MissionStateTickTest, GazeboClockLossAndResetRestartProgressWindows) {
+    config.stuck_uses_gazebo_time = true;
+    MissionStateTick tick(config);
+    fsm.on_takeoff();
+    fsm.on_navigate();
+    const auto pose  = make_pose(5, 5, 5);
+    const auto fc    = make_fc(true, 5.0f);
+    const auto drive = [&](int sim_ms) {
+        do_tick(pose, fc, tick, {true, true},
+                StuckDetector::TimePoint{std::chrono::milliseconds{sim_ms}});
+    };
+
+    drive(100'000);
+    drive(102'000);
+    drive(1000);  // Reset the simulator clock during the progress window.
+    drive(3000);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+
+    do_tick(pose, fc, tick);  // Drop the clock before the window elapses.
+    drive(100'000);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
+    drive(102'500);
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    drive(103'000);
+
+    do_tick(pose, fc, tick);  // Loss during backoff holds the current pose.
+    ASSERT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    ASSERT_FALSE(traj_pub.messages().empty());
+    const auto& hold = traj_pub.messages().back();
+    EXPECT_FLOAT_EQ(hold.velocity_x, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_y, 0.0f);
+    EXPECT_FLOAT_EQ(hold.velocity_z, 0.0f);
+    EXPECT_FLOAT_EQ(hold.target_x, 5.0f);
+
+    drive(0);
+    drive(1900);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE_UNSTUCK);
+    drive(2000);
+    EXPECT_EQ(fsm.state(), MissionState::NAVIGATE);
 }
 
 // ═══════════════════════════════════════════════════════════
