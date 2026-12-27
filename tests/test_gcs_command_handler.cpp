@@ -80,6 +80,7 @@ protected:
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
         fc_calls.push_back({cmd, p});
+        return drone::ipc::FCCommand{};
     };
 
     void SetUp() override {
@@ -141,6 +142,33 @@ TEST_F(GCSCommandHandlerTest, LANDCommandSendsFCAndTransitions) {
     EXPECT_EQ(fc_calls[0].cmd, FCCommandType::LAND);
     EXPECT_EQ(fsm.state(), MissionState::LAND);
     EXPECT_TRUE(flight_state.land_sent);
+}
+
+TEST_F(GCSCommandHandlerTest, UnconfirmedTakeoffBlocksResumeAndUploadButAllowsLand) {
+    fsm.on_loiter();
+    flight_state.takeoff_unconfirmed = true;
+    auto       diag                  = make_diag();
+    GCSCommand command{};
+    command.valid        = true;
+    command.timestamp_ns = 100;
+    command.command      = GCSCommandType::MISSION_START;
+    gcs_sub.set(command);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
+    EXPECT_EQ(fsm.state(), MissionState::LOITER);
+
+    ++command.timestamp_ns;
+    command.command = GCSCommandType::MISSION_UPLOAD;
+    gcs_sub.set(command);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
+    EXPECT_EQ(handler.state_rejected_count(), 1u);
+
+    ++command.timestamp_ns;
+    command.command = GCSCommandType::LAND;
+    gcs_sub.set(command);
+    handler.process(gcs_sub, upload_sub, fsm, send_fc, traj_pub, flight_state, pose, diag);
+    EXPECT_EQ(fsm.state(), MissionState::LAND);
+    ASSERT_EQ(fc_calls.size(), 1u);
+    EXPECT_EQ(fc_calls.front().cmd, FCCommandType::LAND);
 }
 
 // ═══════════════════════════════════════════════════════════

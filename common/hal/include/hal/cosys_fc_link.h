@@ -390,6 +390,7 @@ private:
                 // in ifc_link.h.
                 // NOTE: SimpleFlight reports altitude above spawn, not true AGL.
                 s.altitude_rel = static_cast<float>(-ms.kinematics_estimated.pose.position.z());
+                s.altitude_timestamp_ns = s.timestamp_ns;
 
                 // NED velocity from AirSim kinematics.  Issue #740 Layer 4
                 // (PR #763 Copilot review): store individual NED components

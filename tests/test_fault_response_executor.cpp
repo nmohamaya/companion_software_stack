@@ -41,6 +41,7 @@ protected:
 
     FCSendFn send_fc = [this](FCCommandType cmd, float p) {
         fc_calls.push_back({cmd, p});
+        return drone::ipc::FCCommand{};
     };
 
     void SetUp() override {

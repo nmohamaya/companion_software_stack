@@ -25,20 +25,24 @@ using namespace drone::recorder;
 // ═══════════════════════════════════════════════════════════
 class TestHandler : public IReplayHandler {
 public:
-    int  pose_count       = 0;
-    int  detections_count = 0;
-    int  fc_state_count   = 0;
-    int  trajectory_count = 0;
-    int  health_count     = 0;
-    int  payload_count    = 0;
-    Pose last_pose{};
+    int     pose_count       = 0;
+    int     detections_count = 0;
+    int     fc_state_count   = 0;
+    int     trajectory_count = 0;
+    int     health_count     = 0;
+    int     payload_count    = 0;
+    Pose    last_pose{};
+    FCState last_fc_state{};
 
     void on_pose(const Pose& msg) override {
         ++pose_count;
         last_pose = msg;
     }
     void on_detections(const DetectedObjectList& /*msg*/) override { ++detections_count; }
-    void on_fc_state(const FCState& /*msg*/) override { ++fc_state_count; }
+    void on_fc_state(const FCState& msg) override {
+        ++fc_state_count;
+        last_fc_state = msg;
+    }
     void on_trajectory(const TrajectoryCmd& /*msg*/) override { ++trajectory_count; }
     void on_health(const SystemHealth& /*msg*/) override { ++health_count; }
     void on_payload(const PayloadStatus& /*msg*/) override { ++payload_count; }
@@ -103,12 +107,30 @@ TEST(ReplayDispatch, DispatchesDetections) {
 TEST(ReplayDispatch, DispatchesFCState) {
     TestHandler handler;
     FCState     fc{};
-    fc.armed = true;
+    fc.armed                 = true;
+    fc.altitude_timestamp_ns = 900;
 
     auto result = dispatch_record(make_entry(WireMessageType::FC_STATE, fc), handler);
 
     EXPECT_TRUE(result.dispatched);
     EXPECT_EQ(handler.fc_state_count, 1);
+    EXPECT_EQ(handler.last_fc_state.altitude_timestamp_ns, 900u);
+}
+
+TEST(ReplayDispatch, DispatchesLegacyFCStateWithoutAltitudeEvidence) {
+    TestHandler handler;
+    FCState     fc{};
+    fc.rel_alt                             = 5.0f;
+    fc.altitude_timestamp_ns               = 900;
+    auto legacy                            = make_entry(WireMessageType::FC_STATE, fc);
+    legacy.header.wire_header.version      = 5;
+    legacy.header.wire_header.payload_size = kLegacyFCStateSize;
+    legacy.payload.resize(kLegacyFCStateSize);
+    ASSERT_TRUE(dispatch_record(legacy, handler).dispatched);
+    EXPECT_FLOAT_EQ(handler.last_fc_state.rel_alt, 5.0f);
+    EXPECT_EQ(handler.last_fc_state.altitude_timestamp_ns, 0u);
+    legacy.header.wire_header.version = kWireVersion;
+    EXPECT_FALSE(dispatch_record(legacy, handler).dispatched);
 }
 
 TEST(ReplayDispatch, DispatchesTrajectoryCmd) {
@@ -153,7 +175,7 @@ TEST(ReplayDispatch, DispatchesLegacySystemHealthWithNoWorkerFaults) {
 
 // The executable opens a Zenoh session. Keep this under the same TSAN policy
 // as the other tests that use the uninstrumented transport.
-TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4AndV5Records) {
+TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4ThroughV6Records) {
     char        temporary[] = "/tmp/drone-replay-XXXXXX";
     const auto* directory   = ::mkdtemp(temporary);
     ASSERT_NE(directory, nullptr);
@@ -175,13 +197,17 @@ TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4AndV5Records) {
     auto wrong_layout                             = legacy_health;
     legacy_health.header.wire_header.payload_size = kLegacySystemHealthSize;
     legacy_health.payload.resize(kLegacySystemHealthSize);
-    auto current_pose                      = make_entry(WireMessageType::SLAM_POSE, Pose{});
-    auto legacy_pose                       = current_pose;
-    legacy_pose.header.wire_header.version = kLegacyReplayWireVersion;
+    auto current_pose                         = make_entry(WireMessageType::SLAM_POSE, Pose{});
+    auto legacy_pose                          = current_pose;
+    legacy_pose.header.wire_header.version    = kLegacyReplayWireVersion;
+    auto legacy_fc                            = make_entry(WireMessageType::FC_STATE, FCState{});
+    legacy_fc.header.wire_header.version      = 5;
+    legacy_fc.header.wire_header.payload_size = kLegacyFCStateSize;
+    legacy_fc.payload.resize(kLegacyFCStateSize);
     auto unsupported                       = current_pose;
     unsupported.header.wire_header.version = 3;
-    ASSERT_TRUE(write_log_file(
-        input, std::vector{legacy_health, legacy_pose, current_pose, wrong_layout, unsupported}));
+    ASSERT_TRUE(write_log_file(input, std::vector{legacy_health, legacy_pose, legacy_fc,
+                                                  current_pose, wrong_layout, unsupported}));
 
     posix_spawn_file_actions_t actions;
     ASSERT_EQ(posix_spawn_file_actions_init(&actions), 0);
@@ -206,7 +232,7 @@ TEST(ReplayDispatch, FlightReplayZenohPublishesSupportedV4AndV5Records) {
 
     std::ifstream     log(output);
     const std::string text((std::istreambuf_iterator<char>(log)), {});
-    EXPECT_NE(text.find("Replay complete: 3/5 records published"), std::string::npos) << text;
+    EXPECT_NE(text.find("Replay complete: 4/6 records published"), std::string::npos) << text;
     EXPECT_NE(text.find("wire version 3 is unsupported"), std::string::npos) << text;
 }
 

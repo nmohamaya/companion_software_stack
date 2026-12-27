@@ -1975,6 +1975,14 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-22 — Unconfirmed takeoff could leave the planner waiting indefinitely (Issue #865)
+
+The comms process logged a failed TAKEOFF dispatch while the planner waited
+for altitude. Comms now reports the outcome for the matching command. A
+failed dispatch or expired confirmation deadline moves the planner into
+LOITER and requests FC Hold for operator recovery. LAND and RTL keep
+priority. The planner waits in LOITER for operator recovery.
+
 ### 2026-12-22 — Startup worker health latched an airborne action (Issue #863)
 
 Slow FC discovery outlasted the comms worker-health grace. P7 recovered

@@ -63,6 +63,7 @@ const Binding kBinding[] = {
     {FC_STATE, "FCState", sizeof(drone::ipc::FCState)},
     {drone::ipc::topics::TRAJECTORY_HOLD_STATUS, "TrajectoryHoldStatus",
      sizeof(drone::ipc::TrajectoryHoldStatus)},
+    {drone::ipc::topics::TAKEOFF_RESULT, "TakeoffResult", sizeof(drone::ipc::TakeoffResult)},
     {GCS_COMMANDS, "GCSCommand", sizeof(drone::ipc::GCSCommand)},
     {MISSION_UPLOAD, "MissionUpload", sizeof(drone::ipc::MissionUpload)},
     {PAYLOAD_STATUS, "PayloadStatus", sizeof(drone::ipc::PayloadStatus)},

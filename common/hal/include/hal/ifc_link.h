@@ -66,6 +66,8 @@ struct FCState {
     float vx{0.0f};
     float vy{0.0f};
     float vz{0.0f};
+    /// Monotonic time of the relative-altitude observation (0 = unavailable).
+    uint64_t altitude_timestamp_ns{0};
 };
 
 /// Abstract flight controller link interface.

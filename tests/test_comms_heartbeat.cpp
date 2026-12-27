@@ -96,6 +96,17 @@ TEST(CommsHeartbeatTest, LandingCancelsPendingHoldAndRearmRequiresNewSetpoint) {
 
 class RecordingFCLink : public drone::hal::SimulatedFCLink {
 public:
+    drone::hal::FCState receive_state() override {
+        auto state = SimulatedFCLink::receive_state();
+        if (native_rtl) state.flight_mode = drone::ipc::kFCModeRtl;
+        return state;
+    }
+
+    bool send_takeoff(float) override {
+        ++takeoff_calls;
+        return accept_takeoff;
+    }
+
     bool send_trajectory(float vx, float, float, float) override {
         velocities.push_back(vx);
         return true;
@@ -113,6 +124,9 @@ public:
     std::vector<float>   velocities;
     std::vector<uint8_t> modes;
     bool                 reject_next_mode = false;
+    bool                 accept_takeoff   = true;
+    bool                 native_rtl       = false;
+    int                  takeoff_calls    = 0;
 };
 
 drone::ipc::FCCommand command_at(drone::ipc::FCCommandType type, uint64_t sequence,
@@ -205,6 +219,53 @@ TEST_F(FCTransmitterTest, RejectsExpiredDuplicateAndFutureCommands) {
     EXPECT_EQ(fc.modes, std::vector<uint8_t>{2});
 }
 
+TEST_F(FCTransmitterTest, ReportsTakeoffOutcomeForTheOriginalCommandOnce) {
+    using drone::ipc::FCCommandType;
+    using drone::ipc::TakeoffOutcome;
+    const auto command = command_at(FCCommandType::TAKEOFF, 42, ns(1s));
+    fc.accept_takeoff  = false;
+    const auto failed  = transmitter.tick(command, {});
+    ASSERT_TRUE(failed);
+    EXPECT_EQ(failed->command_timestamp_ns, command.timestamp_ns);
+    EXPECT_EQ(failed->command_sequence_id, command.sequence_id);
+    EXPECT_EQ(failed->outcome, TakeoffOutcome::SEND_FAILED);
+    EXPECT_FALSE(transmitter.tick(command, {}));
+    EXPECT_EQ(fc.takeoff_calls, 1);
+
+    fc.accept_takeoff = true;
+    clock.mock().advance_ms(50);
+    const auto accepted = transmitter.tick(command_at(FCCommandType::TAKEOFF, 43, ns(1050ms)), {});
+    ASSERT_TRUE(accepted);
+    EXPECT_EQ(accepted->outcome, TakeoffOutcome::ACCEPTED);
+    EXPECT_EQ(fc.takeoff_calls, 2);
+}
+
+TEST_F(FCTransmitterTest, RecoveryHoldRetriesWithoutMotionAndCannotReplaceLanding) {
+    using drone::ipc::FCCommandType;
+    using drone::ipc::TakeoffOutcome;
+    fc.reject_next_mode = true;
+    transmitter.tick(command_at(FCCommandType::HOLD, 1, ns(1s)), motion_at(ns(1s)));
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{0});
+    EXPECT_TRUE(fc.velocities.empty());
+
+    clock.mock().advance_ms(250);
+    const auto blocked = transmitter.tick(command_at(FCCommandType::TAKEOFF, 2, ns(1250ms)), {});
+    ASSERT_TRUE(blocked);
+    EXPECT_EQ(blocked->outcome, TakeoffOutcome::MOTION_BLOCKED);
+    EXPECT_EQ(fc.takeoff_calls, 0);
+    EXPECT_EQ(fc.modes, (std::vector<uint8_t>{0, 0}));
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::HOLD, 3, ns(1500ms)), {});
+    EXPECT_EQ(fc.modes, (std::vector<uint8_t>{0, 0}));
+
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::LAND, 4, ns(1750ms)), {});
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::HOLD, 5, ns(2s)), motion_at(ns(2s)));
+    EXPECT_EQ(fc.modes, (std::vector<uint8_t>{0, 0, 2}));
+    EXPECT_TRUE(fc.velocities.empty());
+}
+
 TEST_F(FCTransmitterTest, ShortStallLatchesHoldAndStartsPlannerEscalation) {
     transmitter.tick({}, motion_at(ns(1s)));
     clock.mock().advance_ms(1460);
@@ -235,6 +296,40 @@ TEST_F(FCTransmitterTest, ShortStallLatchesHoldAndStartsPlannerEscalation) {
     fc_state.timestamp_ns        = after_timeout;
     const auto rtl               = faults.evaluate({}, fc_state, after_timeout, after_timeout);
     EXPECT_EQ(rtl.recommended_action, drone::ipc::FaultAction::RTL);
+}
+
+TEST_F(FCTransmitterTest, RecoveryHoldPreservesNativeRtlAndAllowsOperatorLand) {
+    using drone::ipc::FCCommandType;
+    fc.native_rtl = true;
+    transmitter.tick(command_at(FCCommandType::HOLD, 1, ns(1s)), motion_at(ns(1s)));
+    EXPECT_TRUE(fc.modes.empty());
+    EXPECT_TRUE(fc.velocities.empty());
+
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::LAND, 2, ns(1250ms)), {});
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{2});
+}
+
+TEST_F(FCTransmitterTest, NativeRtlBetweenHoldAttemptsCancelsTheRetry) {
+    using drone::ipc::FCCommandType;
+    fc.reject_next_mode = true;
+    transmitter.tick(command_at(FCCommandType::HOLD, 1, ns(1s)), {});
+    ASSERT_EQ(fc.modes, std::vector<uint8_t>{0});
+
+    fc.native_rtl = true;
+    clock.mock().advance_ms(250);
+    transmitter.tick({}, motion_at(ns(1250ms)));
+    clock.mock().advance_ms(250);
+    transmitter.tick(command_at(FCCommandType::HOLD, 2, ns(1500ms)), {});
+    EXPECT_EQ(fc.modes, std::vector<uint8_t>{0});
+    EXPECT_TRUE(fc.velocities.empty());
+}
+
+TEST_F(FCTransmitterTest, NativeRtlBlocksEvenAFreshSetpoint) {
+    fc.native_rtl = true;
+    transmitter.tick({}, motion_at(ns(1s)));
+    EXPECT_TRUE(fc.velocities.empty());
+    EXPECT_TRUE(fc.modes.empty());
 }
 
 }  // namespace

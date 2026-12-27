@@ -314,6 +314,10 @@ private:
         telemetry_->subscribe_position([this](mavsdk::Telemetry::Position pos) {
             std::lock_guard<std::mutex> lock(state_mtx_);
             cached_state_.altitude_rel = pos.relative_altitude_m;
+            cached_state_.altitude_timestamp_ns =
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
         });
 
         // Battery

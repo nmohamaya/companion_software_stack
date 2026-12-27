@@ -486,7 +486,7 @@ Graduated response severity (stored in `MissionStatus::fault_action`).
 
 ### `FaultType` (bitmask enum)
 
-Bitmask of active fault conditions (stored in `MissionStatus::active_faults`). 12 fault conditions total.
+Bitmask of active fault conditions stored in `MissionStatus::active_faults`.
 
 | Bit | Name | Description |
 |-----|------|-------------|
@@ -502,6 +502,11 @@ Bitmask of active fault conditions (stored in `MissionStatus::active_faults`). 1
 | `1 << 9` | `FAULT_BATTERY_RTL` | Battery below RTL threshold |
 | `1 << 10` | `FAULT_VIO_DEGRADED` | VIO quality degraded -- triggers LOITER |
 | `1 << 11` | `FAULT_VIO_LOST` | VIO tracking lost -- triggers RTL |
+| `1 << 12` | `FAULT_STUCK` | Navigation recovery attempts exhausted |
+| `1 << 13` | `FAULT_FC_PREFLIGHT_TIMEOUT` | Preflight deadline expired |
+| `1 << 14` | `FAULT_PLANNER_STALL` | Planner stalled or comms trajectory Hold is active |
+| `1 << 15` | `FAULT_SYSTEM_MONITOR_LOST` | Required monitor reports expired |
+| `1 << 16` | `FAULT_TAKEOFF_UNCONFIRMED` | Takeoff failed to complete and the planner requested Hold |
 
 Bitwise operators (`|`, `&`, `|=`, `==`, `!=`) and `to_uint()` / `fault_flags_string()` helpers are provided for bitmask usage.
 
@@ -555,6 +560,7 @@ Velocity command from planner to flight controller (P4 to P5).
 | 4 | `SET_MODE` |
 | 5 | `RTL` |
 | 6 | `LAND` |
+| 7 | `HOLD` |
 
 ### `FCCommand`
 
@@ -571,13 +577,28 @@ Flight controller command (P4 to P5).
 
 **Topic:** `/fc_commands` to Zenoh key `drone/comms/fc_command`
 
+### `TakeoffResult`
+
+P5 reports the result of dispatching TAKEOFF on `/takeoff_result`, mapped
+to `drone/comms/takeoff_result`. P4 matches both the original command's
+monotonic timestamp and sequence ID. `ACCEPTED` means the FC link reported
+success. `SEND_FAILED` means it could not confirm the command.
+`MOTION_BLOCKED` means P5's motion gate withheld the command.
+
+P4 requires a matching acceptance within eight seconds and a fresh
+altitude observation captured after dispatch while the FC is armed. A
+dispatch failure or expired deadline moves P4 into LOITER with
+`FAULT_TAKEOFF_UNCONFIRMED` and requests FC Hold. P4 monitors an observed
+FC return during takeoff, and P5 checks FC mode before Hold and suppresses
+setpoints when it sees onboard RTL. Operator LAND and RTL keep priority.
+
 ### `FCState`
 
 Flight controller telemetry (P5 to P4, P7).
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `timestamp_ns` | `uint64_t` | Monotonic clock nanoseconds |
+| `timestamp_ns` | `uint64_t` | Monotonic time of the general FC state sample. MAVLink advances it with velocity updates. |
 | `gps_lat/lon/alt` | `float` | GPS position |
 | `rel_alt` | `float` | Relative altitude (m) |
 | `roll/pitch/yaw` | `float` | Attitude (radians) |
@@ -590,8 +611,13 @@ Flight controller telemetry (P5 to P4, P7).
 | `armable` | `bool` | True once FC reports preflight checks passed (Issue #716). MAVSDK: `Telemetry::health_all_ok` (EKF2 converged + sensors initialized + GPS lock). Cosys/Simulated: true once connected (SimpleFlight has no real preflight check). P4 `mission_planner::tick_preflight` gates the ARM command on this flag to avoid racing PX4's EKF2 init on cold-start Gazebo SITL boots. |
 | `gps_fix_type` | `uint8_t` | GPS fix type |
 | `satellites_visible` | `uint8_t` | GPS satellite count |
+| `altitude_timestamp_ns` | `uint64_t` | Monotonic time of the relative-altitude observation (0 = unavailable). MAVLink advances it with position updates. |
 
 **Topic:** `/fc_state` to Zenoh key `drone/comms/fc_state`
+
+Wire version 6 appends the altitude timestamp. Replay of versions 4 and 5
+preserves the original FC telemetry and sets the missing altitude
+timestamp to zero.
 
 ### `GCSCommandType` (enum)
 
@@ -939,7 +965,7 @@ Config-driven graceful degradation engine. Evaluates system health each loop tic
 | Type | Description |
 |------|-------------|
 | `FaultAction` | Enum: `NONE(0)` < `WARN(1)` < `LOITER(2)` < `RTL(3)` < `EMERGENCY_LAND(4)` |
-| `FaultType` | Bitmask enum: 12 fault conditions (critical process, pose stale, battery low/critical/RTL, thermal warn/critical, perception dead, FC link lost, geofence breach, VIO degraded, VIO lost) |
+| `FaultType` | [Active fault bitmask](#faulttype-bitmask-enum) |
 | `FaultState` | Return type: `recommended_action`, `active_faults` bitmask, `reason` string |
 | `FaultConfig` | Thresholds: `pose_stale_timeout_ns`, `battery_warn_percent`, `battery_crit_percent`, `fc_link_lost_timeout_ns`, `loiter_escalation_timeout_ns` |
 

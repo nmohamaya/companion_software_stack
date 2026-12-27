@@ -88,19 +88,17 @@ static uint64_t fc_cmd_seq = 0;
 
 /// Publish an FC command to the FC command channel.
 /// Carries the current thread-local correlation ID.
-static void send_fc_command(drone::ipc::IPublisher<drone::ipc::FCCommand>& pub,
-                            drone::ipc::FCCommandType cmd, float param1 = 0.0f) {
+static drone::ipc::FCCommand send_fc_command(drone::ipc::IPublisher<drone::ipc::FCCommand>& pub,
+                                             drone::ipc::FCCommandType cmd, float param1) {
     drone::ipc::FCCommand fc_cmd{};
-    fc_cmd.timestamp_ns =
-        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::steady_clock::now().time_since_epoch())
-                                  .count());
+    fc_cmd.timestamp_ns   = drone::util::get_clock().now_ns();
     fc_cmd.correlation_id = drone::util::CorrelationContext::get();
     fc_cmd.command        = cmd;
     fc_cmd.param1         = param1;
     fc_cmd.sequence_id    = ++fc_cmd_seq;
     fc_cmd.valid          = true;
     pub.publish(fc_cmd);
+    return fc_cmd;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -155,6 +153,8 @@ int main(int argc, char* argv[]) {
 
     auto hold_status_sub = ctx.bus.subscribe_optional<drone::ipc::TrajectoryHoldStatus>(
         drone::ipc::topics::TRAJECTORY_HOLD_STATUS);
+    auto takeoff_result_sub =
+        ctx.bus.subscribe_optional<drone::ipc::TakeoffResult>(drone::ipc::topics::TAKEOFF_RESULT);
 
     // ── Create publishers ───────────────────────────────────
     auto status_pub =
@@ -535,7 +535,10 @@ int main(int argc, char* argv[]) {
         drone::cfg_key::mission_planner::obstacle_avoidance::INFLUENCE_RADIUS_M, 5.0f);
 
     drone::planner::StateTickConfig tick_cfg{};
-    tick_cfg.takeoff_alt_m              = takeoff_alt;
+    tick_cfg.takeoff_alt_m = takeoff_alt;
+    tick_cfg.takeoff_timeout_s =
+        validate_and_clamp<int>(ctx.cfg, drone::cfg_key::mission_planner::TAKEOFF_TIMEOUT_S, 60, 10,
+                                300, "takeoff_timeout_s");
     tick_cfg.rtl_acceptance_m           = rtl_acceptance_m;
     tick_cfg.landed_alt_m               = landed_alt_m;
     tick_cfg.rtl_min_dwell_s            = rtl_min_dwell_s;
@@ -631,7 +634,7 @@ int main(int argc, char* argv[]) {
     FaultResponseExecutor fault_exec;
     GCSCommandHandler     gcs_handler;
     auto                  send_fc = [&](drone::ipc::FCCommandType cmd, float p) {
-        send_fc_command(*fc_cmd_pub, cmd, p);
+        return send_fc_command(*fc_cmd_pub, cmd, p);
     };
 
     // ── Create fault manager (config-driven thresholds) ────
@@ -1170,6 +1173,10 @@ int main(int argc, char* argv[]) {
         fault_exec.log_new_faults(fault.active_faults);
 
         // ── 8. State tick ───────────────────────────────────
+        drone::ipc::TakeoffResult takeoff_result{};
+        if (fsm.state() == MissionState::TAKEOFF && takeoff_result_sub->receive(takeoff_result)) {
+            state_tick.observe_takeoff_result(takeoff_result);
+        }
         const auto preflight =
             fsm.state() == MissionState::PREFLIGHT
                 ? drone::planner::PreflightReadiness{fault.recommended_action <
@@ -1231,7 +1238,13 @@ int main(int argc, char* argv[]) {
         if (radar_sub_failed) {
             status.active_faults |= drone::ipc::FaultType::FAULT_PERCEPTION_DEAD;
         }
-        status.fault_action = static_cast<uint8_t>(fault.recommended_action);
+        if (flight_state.takeoff_unconfirmed) {
+            status.active_faults |= drone::ipc::FaultType::FAULT_TAKEOFF_UNCONFIRMED;
+        }
+        status.fault_action = static_cast<uint8_t>(
+            flight_state.takeoff_unconfirmed && fsm.state() == MissionState::LOITER
+                ? std::max(fault.recommended_action, FaultAction::LOITER)
+                : fault.recommended_action);
         status_pub->publish(status);
 
         ++health_tick;

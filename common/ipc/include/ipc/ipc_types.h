@@ -326,6 +326,7 @@ enum class FaultType : uint32_t {
     /// blocked planner thread.
     FAULT_PLANNER_STALL       = 1 << 14,
     FAULT_SYSTEM_MONITOR_LOST = 1 << 15,
+    FAULT_TAKEOFF_UNCONFIRMED = 1 << 16,
 };
 
 /// Bitwise operators for FaultType bitmask usage with uint32_t.
@@ -378,6 +379,7 @@ inline std::string fault_flags_string(uint32_t flags) {
          "FAULT_FC_PREFLIGHT_TIMEOUT"},
         {static_cast<uint32_t>(FaultType::FAULT_PLANNER_STALL), "FAULT_PLANNER_STALL"},
         {static_cast<uint32_t>(FaultType::FAULT_SYSTEM_MONITOR_LOST), "FAULT_SYSTEM_MONITOR_LOST"},
+        {static_cast<uint32_t>(FaultType::FAULT_TAKEOFF_UNCONFIRMED), "FAULT_TAKEOFF_UNCONFIRMED"},
     };
     uint32_t known = 0;
     for (const auto& f : kFlags) {
@@ -471,7 +473,8 @@ enum class FCCommandType : uint8_t {
     TAKEOFF  = 3,
     SET_MODE = 4,
     RTL      = 5,
-    LAND     = 6
+    LAND     = 6,
+    HOLD     = 7,
 };
 
 struct FCCommand {
@@ -483,14 +486,34 @@ struct FCCommand {
     bool          valid;
 
     [[nodiscard]] bool validate() const {
-        return static_cast<uint8_t>(command) <= static_cast<uint8_t>(FCCommandType::LAND) &&
+        return static_cast<uint8_t>(command) <= static_cast<uint8_t>(FCCommandType::HOLD) &&
                std::isfinite(param1);
     }
 };
 
+enum class TakeoffOutcome : uint8_t { UNKNOWN, ACCEPTED, SEND_FAILED, MOTION_BLOCKED };
+
+/// Outcome from P5 for one TAKEOFF command. Acceptance is not evidence of liftoff.
+struct TakeoffResult {
+    uint64_t       command_timestamp_ns{0};
+    uint64_t       command_sequence_id{0};
+    TakeoffOutcome outcome{TakeoffOutcome::UNKNOWN};
+    uint8_t        reserved[7]{};
+
+    [[nodiscard]] bool validate() const {
+        return command_timestamp_ns != 0 && command_sequence_id != 0 &&
+               outcome >= TakeoffOutcome::ACCEPTED && outcome <= TakeoffOutcome::MOTION_BLOCKED;
+    }
+};
+static_assert(sizeof(TakeoffResult) == 24 && std::is_trivially_copyable_v<TakeoffResult> &&
+              std::is_standard_layout_v<TakeoffResult>);
+
 // ═══════════════════════════════════════════════════════════
 // FC State (Process 5 → Process 4)
 // ═══════════════════════════════════════════════════════════
+inline constexpr uint8_t kFCModeRtl         = 3;
+inline constexpr size_t  kLegacyFCStateSize = 64;
+
 struct FCState {
     uint64_t timestamp_ns{0};
     float    gps_lat{0.0f}, gps_lon{0.0f}, gps_alt{0.0f};
@@ -520,6 +543,9 @@ struct FCState {
     bool    armable{false};
     uint8_t gps_fix_type{0};
     uint8_t satellites_visible{0};
+    uint8_t reserved[2]{};
+    // Independent of timestamp_ns, which can advance on velocity updates.
+    uint64_t altitude_timestamp_ns{0};
 
     [[nodiscard]] bool validate() const {
         return std::isfinite(battery_voltage) && battery_voltage >= 0.0f &&
@@ -534,9 +560,8 @@ struct FCState {
 // IpcWaypoint / FaultOverrides etc).  A future field addition that changes
 // `sizeof(FCState)` MUST bump kWireVersion (ipc/wire_format.h) and update
 // contracts/topics.json — tests/test_contracts_manifest.cpp turns any drift
-// into a CI failure (Issue #806 / ADR-017).  Until cross-version FCState
-// deserialisation lands (#806 Phase 3), treat `sizeof(FCState)` as part of
-// the public IPC ABI.
+// into a CI failure (Issue #806 / ADR-017).
+static_assert(offsetof(FCState, altitude_timestamp_ns) == kLegacyFCStateSize);
 static_assert(std::is_trivially_copyable_v<FCState>,
               "FCState must be trivially copyable for Zenoh raw wire format");
 static_assert(std::is_standard_layout_v<FCState>,
@@ -836,6 +861,7 @@ constexpr const char* FAULT_OVERRIDES   = "/fault_overrides";
 constexpr const char* RADAR_DETECTIONS  = "/radar_detections";
 
 constexpr const char* TRAJECTORY_HOLD_STATUS = "/trajectory_hold_status";
+constexpr const char* TAKEOFF_RESULT         = "/takeoff_result";
 
 // ── Per-process thread health channels ──────────────────
 constexpr const char* THREAD_HEALTH_VIDEO_CAPTURE   = "/drone_thread_health_video_capture";
