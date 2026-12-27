@@ -43,17 +43,23 @@ struct ScenarioComparison {
 };
 
 struct ComparisonResult {
-    bool                            passed{true};
+    bool                            passed{false};
     uint32_t                        scenarios_checked{0};
+    uint32_t                        scenarios_missing{0};
     uint32_t                        metrics_checked{0};
     uint32_t                        metrics_failed{0};
     std::vector<ScenarioComparison> scenarios{};
+
+    [[nodiscard]] bool not_checked() const {
+        return scenarios_missing == 0 && metrics_checked == 0;
+    }
 };
 
 // Compare a current run against a baseline. Only scenarios present in the
 // baseline are checked — extra scenarios in current are ignored. Scenarios
 // present in baseline but absent in current cause a hard failure. Zero-valued
-// baseline metrics are skipped (not yet captured).
+// baseline metrics are skipped. A comparison with no checked metrics
+// cannot pass.
 [[nodiscard]] ComparisonResult compare_baselines(const BaselineCapture&      baseline,
                                                  const BaselineCapture&      current,
                                                  const ComparisonThresholds& thresholds = {});

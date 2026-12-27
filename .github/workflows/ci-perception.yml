@@ -46,7 +46,7 @@ jobs:
       SPOT_MAX_PRICE: "0.50"
       ARTIFACT_STORE_URL: ${{ vars.ARTIFACT_STORE_URL }}
       RUN_ID: "pr-${{ github.event.pull_request.number }}-${{ github.run_number }}"
-      # Canonical baseline path — used by both compare_to_baseline and dashboard_renderer.
+      # Reference metrics for the advisory cloud report.
       # NOTE: Currently read from the PR branch checkout. Before promoting to a
       # required check, pin to origin/main or an artifact store to prevent
       # PR authors from weakening thresholds.
@@ -59,7 +59,7 @@ jobs:
         id: perception
         run: |
           # Auto-detect dry-run: if cloud credentials are not configured,
-          # run in dry-run mode (generates placeholder results from baseline)
+          # report that no metrics were collected
           DRY_RUN_FLAG=""
           if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
             echo "No cloud credentials configured — running in dry-run mode"
@@ -73,75 +73,42 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
-      - name: Baseline regression gate
-        id: baseline_gate
-        if: always() && steps.perception.conclusion == 'success'
-        run: |
-          # Compare structured baseline metrics if a current-run baseline exists.
-          # The compare_to_baseline tool loads BaselineCapture JSON format.
-          #
-          if [[ -f /tmp/current-run-baseline.json ]]; then
-            echo "Running baseline comparison..."
-            ./build/bin/compare_to_baseline \
-              --baseline "$BASELINE_PATH" \
-              --current /tmp/current-run-baseline.json \
-              | tee /tmp/baseline-comparison.md
-          else
-            echo "No current-run baseline found — skipping structured comparison"
-          fi
-
-      - name: Generate benchmark dashboard
-        id: dashboard
-        if: always() && steps.perception.conclusion == 'success'
-        run: |
-          if [[ -f /tmp/current-run-baseline.json ]]; then
-            python3 tests/benchmark/dashboard_renderer.py \
-              --baseline "$BASELINE_PATH" \
-              --current /tmp/current-run-baseline.json \
-              --mode pr-comment \
-              > /tmp/dashboard-comment.md || true
-          fi
-
       - name: Post results as PR comment
         if: always() && steps.perception.conclusion != 'skipped'
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            let body = '';
-
-            // Prefer the Python dashboard report when available.
+            let body = '## Perception Regression Results\n\n';
             try {
-              body = fs.readFileSync('/tmp/dashboard-comment.md', 'utf8');
-            } catch (_) {}
-
-            // Fall back to inline rendering from the cloud GPU results.
-            if (!body) {
-              body = '## Perception Regression Results\n\n';
-              try {
-                const results = JSON.parse(fs.readFileSync('/tmp/perception-results.json', 'utf8'));
-                body += `| Metric | Baseline | Current | Delta | Status |\n`;
-                body += `|--------|----------|---------|-------|--------|\n`;
-                for (const [key, val] of Object.entries(results.metrics || {})) {
+              const results = JSON.parse(fs.readFileSync('/tmp/perception-results.json', 'utf8'));
+              const metrics = Object.entries(results.metrics || {});
+              const checked = metrics.filter(([, val]) =>
+                Number.isFinite(val.baseline) && Number.isFinite(val.current));
+              if (results.dry_run || !checked.length) {
+                const reason = results.dry_run
+                  ? 'Dry run. No cloud measurements were collected.'
+                  : 'No comparable baseline and run metrics were available.';
+                body += `**NOT CHECKED** — ${reason}\n`;
+                core.warning(reason);
+              } else {
+                const failed = checked.filter(([, val]) => !val.passed).length;
+                body += `${checked.length} metrics checked, ${failed} failed.\n\n`;
+                body += '| Metric | Baseline | Current | Delta | Status |\n';
+                body += '|--------|----------|---------|-------|--------|\n';
+                for (const [key, val] of metrics) {
                   const safeKey = key.replace(/[|`<>\n\r]/g, '_');
-                  // Don't coerce null → 0 (which would print a misleading 0.000 delta
-                  // when a metric is missing on either side).  Render the column cells
-                  // and the delta as 'N/A' so the reader sees the absence explicitly.
-                  const baselineCell = (val.baseline == null) ? 'N/A' : val.baseline;
-                  const currentCell  = (val.current  == null) ? 'N/A' : val.current;
-                  const delta = (val.current == null || val.baseline == null)
-                    ? 'N/A'
-                    : (val.current - val.baseline).toFixed(3);
-                  const status = val.passed ? '✅' : '⚠️';
-                  body += `| ${safeKey} | ${baselineCell} | ${currentCell} | ${delta} | ${status} |\n`;
+                  const measured = Number.isFinite(val.baseline) && Number.isFinite(val.current);
+                  const delta = measured ? (val.current - val.baseline).toFixed(3) : 'N/A';
+                  const status = measured ? (val.passed ? '✅' : '⚠️') : 'Not checked';
+                  body += `| ${safeKey} | ${val.baseline ?? 'N/A'} | ${val.current ?? 'N/A'} | ${delta} | ${status} |\n`;
                 }
-                body += `\n**Cost:** $${results.cost || 'N/A'} | **Duration:** ${results.duration_min || 'N/A'} min`;
-              } catch (e) {
-                core.warning(`Perception results parse error: ${e.message}`);
-                body += 'Could not parse perception results. Check workflow logs.\n';
               }
-              body += '\n\n> Advisory check — does not block merge.';
+            } catch (e) {
+              core.warning(`Perception results unavailable: ${e.message}`);
+              body += '**NOT CHECKED** — results unavailable. See workflow logs.\n';
             }
+            body += '\n> Advisory check.\n';
 
             const comments = await github.rest.issues.listComments({
               owner: context.repo.owner, repo: context.repo.repo,

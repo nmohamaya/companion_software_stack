@@ -109,13 +109,15 @@ class TestCompareScenarios(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertGreaterEqual(result.metrics_failed, 1)
 
-    def test_zero_baseline_skipped(self):
+    def test_zero_baseline_reports_not_checked(self):
         baseline = _wrap({"s1": _make_scenario("s1", recall=0.0,
                                                 precision=0.0, mean_ap=0.0,
                                                 mota=0.0, motp=0.0)})
         current = _wrap({"s1": _make_scenario("s1", recall=0.5)})
         result = compare_scenarios(baseline, current)
-        self.assertTrue(result.passed)
+        self.assertFalse(result.passed)
+        self.assertTrue(result.not_checked)
+        self.assertIn("Result: NOT CHECKED", render_pr_comment(result))
 
     def test_missing_scenario_fails(self):
         baseline = _wrap({"expected": _make_scenario("expected")})
@@ -138,6 +140,43 @@ class TestCompareScenarios(unittest.TestCase):
         result = compare_scenarios(baseline, current)
         self.assertFalse(result.passed)
         self.assertGreaterEqual(result.metrics_failed, 1)
+
+    def test_unsampled_latency_is_not_checked(self):
+        def profile(stage):
+            return _wrap({"s1": {"latency": {"stages": {"detector": stage}}}})
+
+        sampled = profile({"count": 5, "p95_ns": 5_000_000})
+        for unsampled_stage in (
+            {"count": 0},
+            {"count": 0, "p95_ns": 0},
+            {"count": 0, "p95_ns": 5_000_000},
+            {"count": 5, "p95_ns": 0},
+            {"count": 5, "p95_ns": None},
+        ):
+            with self.subTest(stage=unsampled_stage):
+                unsampled = profile(unsampled_stage)
+                for baseline, current in ((sampled, unsampled), (unsampled, sampled)):
+                    result = compare_scenarios(baseline, current)
+                    self.assertTrue(result.not_checked)
+                    self.assertFalse(result.passed)
+                    self.assertEqual(result.metrics_checked, 0)
+                report = render_full_report(compare_scenarios(sampled, unsampled),
+                                            sampled, unsampled)
+                self.assertNotIn("Latency stages", report)
+
+    def test_only_sampled_latency_stage_is_checked(self):
+        baseline = _wrap({"s1": {"latency": {"stages": {
+            "detector": {"p95_ns": 5_000_000}, "tracker": {"p95_ns": 5_000_000},
+        }}}})
+        current = _wrap({"s1": {"latency": {"stages": {
+            "detector": {"count": 0, "p95_ns": 0},
+            "tracker": {"count": 5, "p95_ns": 6_500_000},
+        }}}})
+        result = compare_scenarios(baseline, current)
+        self.assertFalse(result.not_checked)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.metrics_checked, 1)
+        self.assertEqual(result.metrics_failed, 1)
 
     def test_latency_regression(self):
         lat_bl = {"stages": {"detector": {"p95_ns": 5000000}}}
@@ -181,14 +220,14 @@ class TestRender(unittest.TestCase):
         line_count = len(output.strip().split("\n"))
         self.assertLessEqual(line_count, 60)
 
-    def test_pr_comment_vacuous_pass_warning(self):
+    def test_pr_comment_explains_unchecked_result(self):
         baseline = _wrap({"s1": _make_scenario("s1", recall=0.0,
                                                 precision=0.0, mean_ap=0.0,
                                                 mota=0.0, motp=0.0)})
         current = _wrap({"s1": _make_scenario("s1", recall=0.5)})
         result = compare_scenarios(baseline, current)
         output = render_pr_comment(result)
-        self.assertIn("All baseline metrics are zero", output)
+        self.assertIn("No comparable baseline metrics were available.", output)
 
     def test_pr_comment_missing_scenario(self):
         baseline = _wrap({"absent": _make_scenario("absent")})

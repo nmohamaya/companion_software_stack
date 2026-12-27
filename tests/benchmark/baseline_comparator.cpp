@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
@@ -58,6 +59,19 @@ bool is_valid_stage_name(const std::string& name) {
                        [](char c) { return std::isalnum(c) != 0 || c == '_'; });
 }
 
+std::optional<double> sampled_p95(const nlohmann::json& stage) {
+    const auto positive_number = [](const nlohmann::json& value) {
+        return value.is_number() && std::isfinite(value.get<double>()) && value.get<double>() > 0.0;
+    };
+    const auto p95 = stage.find("p95_ns");
+    if (p95 == stage.end() || !positive_number(*p95)) return std::nullopt;
+
+    // Legacy profiles omit count. An explicit count must represent a sampled stage.
+    const auto count = stage.find("count");
+    if (count != stage.end() && !positive_number(*count)) return std::nullopt;
+    return p95->get<double>();
+}
+
 void compare_latency(const std::string& baseline_json, const std::string& current_json,
                      double threshold_pct, ScenarioComparison& sc) {
     if (baseline_json.empty() || current_json.empty()) {
@@ -73,26 +87,23 @@ void compare_latency(const std::string& baseline_json, const std::string& curren
         return;
     }
 
-    if (!bl.contains("stages") || !cur.contains("stages")) {
+    const auto bl_stages  = bl.find("stages");
+    const auto cur_stages = cur.find("stages");
+    if (bl_stages == bl.end() || !bl_stages->is_object() || cur_stages == cur.end() ||
+        !cur_stages->is_object()) {
         return;
     }
 
-    for (auto it = bl["stages"].begin(); it != bl["stages"].end(); ++it) {
+    for (auto it = bl_stages->begin(); it != bl_stages->end(); ++it) {
         const auto& stage_name = it.key();
-        if (!is_valid_stage_name(stage_name)) {
-            continue;
-        }
-        if (!cur["stages"].contains(stage_name)) {
-            continue;
-        }
-        const auto& bl_stage  = it.value();
-        const auto& cur_stage = cur["stages"][stage_name];
+        const auto  cur_stage  = cur_stages->find(stage_name);
+        if (!is_valid_stage_name(stage_name) || cur_stage == cur_stages->end()) continue;
 
-        if (bl_stage.contains("p95_ns") && cur_stage.contains("p95_ns")) {
-            double bl_p95  = bl_stage["p95_ns"].get<double>();
-            double cur_p95 = cur_stage["p95_ns"].get<double>();
-            sc.metrics.push_back(check_lower_is_better("latency." + stage_name + ".p95_ns", bl_p95,
-                                                       cur_p95, threshold_pct));
+        const auto bl_p95  = sampled_p95(it.value());
+        const auto cur_p95 = sampled_p95(*cur_stage);
+        if (bl_p95 && cur_p95) {
+            sc.metrics.push_back(check_lower_is_better("latency." + stage_name + ".p95_ns", *bl_p95,
+                                                       *cur_p95, threshold_pct));
         }
     }
 }
@@ -102,7 +113,6 @@ void compare_latency(const std::string& baseline_json, const std::string& curren
 ComparisonResult compare_baselines(const BaselineCapture& baseline, const BaselineCapture& current,
                                    const ComparisonThresholds& thresholds) {
     ComparisonResult result;
-    result.passed = true;
 
     for (const auto& name : baseline.scenario_names()) {
         ScenarioComparison sc;
@@ -114,7 +124,7 @@ ComparisonResult compare_baselines(const BaselineCapture& baseline, const Baseli
         if (cur == nullptr) {
             sc.found_in_current = false;
             sc.passed           = false;
-            result.passed       = false;
+            ++result.scenarios_missing;
             result.scenarios.push_back(std::move(sc));
             ++result.scenarios_checked;
             continue;
@@ -150,14 +160,13 @@ ComparisonResult compare_baselines(const BaselineCapture& baseline, const Baseli
                 ++result.metrics_failed;
             }
         }
-        if (!sc.passed) {
-            result.passed = false;
-        }
 
         result.scenarios.push_back(std::move(sc));
         ++result.scenarios_checked;
     }
 
+    result.passed = !result.not_checked() && result.scenarios_missing == 0 &&
+                    result.metrics_failed == 0;
     return result;
 }
 
@@ -175,20 +184,23 @@ std::string format_comparison(const ComparisonResult& result) {
             continue;
         }
         for (const auto& m : sc.metrics) {
+            os << "| " << sc.scenario_name << " | " << m.name << " | " << std::fixed
+               << std::setprecision(4) << m.baseline << " | " << m.current << " | ";
             if (m.skipped) {
+                os << "— | — | skipped |\n";
                 continue;
             }
-            os << "| " << sc.scenario_name << " | " << m.name << " | " << std::fixed
-               << std::setprecision(4) << m.baseline << " | " << m.current << " | " << std::showpos
-               << std::setprecision(1) << m.delta_pct << "%" << std::noshowpos << " | "
-               << std::setprecision(1) << m.threshold_pct << "% | "
+            os << std::showpos << std::setprecision(1) << m.delta_pct << "%" << std::noshowpos
+               << " | " << std::setprecision(1) << m.threshold_pct << "% | "
                << (m.passed ? "PASS" : "**FAIL**") << " |\n";
         }
     }
 
+    const char* verdict = result.not_checked() ? "**NOT CHECKED**"
+                          : result.passed      ? "**PASS**"
+                                               : "**FAIL**";
     os << "\n**Result:** " << result.scenarios_checked << " scenario(s), " << result.metrics_checked
-       << " metric(s) checked, " << result.metrics_failed << " failed — "
-       << (result.passed ? "**PASS**" : "**FAIL**") << "\n";
+       << " metric(s) checked, " << result.metrics_failed << " failed — " << verdict << "\n";
 
     return os.str();
 }

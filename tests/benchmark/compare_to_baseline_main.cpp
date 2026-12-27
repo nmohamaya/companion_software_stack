@@ -28,7 +28,8 @@ void print_usage(const char* argv0) {
               << "  --mota-threshold <pct>       Max MOTA drop       (default: 0.05)\n"
               << "  --motp-threshold <pct>       Max MOTP drop       (default: 0.05)\n"
               << "  --latency-threshold <pct>    Max latency p95 rise (default: 0.20)\n"
-              << "  --help                       Show this message\n";
+              << "  --help                       Show this message\n"
+              << "Exit status: 0 pass, 1 failure, 2 invalid input, 3 no metrics checked.\n";
 }
 
 bool parse_threshold(const char* str, double& out) {
@@ -102,5 +103,6 @@ int main(int argc, char* argv[]) {
     const auto result = drone::benchmark::compare_baselines(baseline, current, thresholds);
     std::cout << drone::benchmark::format_comparison(result);
 
+    if (result.not_checked()) return 3;
     return result.passed ? 0 : 1;
 }

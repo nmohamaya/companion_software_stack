@@ -7,11 +7,10 @@
 # a baseline, and outputs a JSON results file.
 #
 # Usage:
-#   bash tests/run_perception_ci.sh --baseline tests/perception_baseline.json --output /tmp/results.json
+#   bash tests/run_perception_ci.sh --baseline benchmarks/baseline.json --output /tmp/results.json
 #   bash tests/run_perception_ci.sh --dry-run   # Local testing without cloud
 #
-# The --dry-run flag generates placeholder results from the baseline (zero
-# deltas, all passing) for CI testing without cloud credentials.
+# Dry runs report that no measurements were collected.
 # ============================================================================
 set -euo pipefail
 
@@ -30,7 +29,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-BASELINE="${BASELINE:-$SCRIPT_DIR/perception_baseline.json}"
+BASELINE="${BASELINE:-$PROJECT_DIR/benchmarks/baseline.json}"
 
 if [[ ! -f "$BASELINE" ]]; then
     echo "ERROR: Baseline file not found: $BASELINE" >&2
@@ -38,27 +37,33 @@ if [[ ! -f "$BASELINE" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Dry-run mode: generate placeholder results without cloud provisioning
+# Dry-run mode: report the absence of measurements without provisioning.
 # ---------------------------------------------------------------------------
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "DRY RUN — generating placeholder results from baseline"
-    python3 -c "
-import json, sys
+    printf '%s\n' '{"metrics": {}, "dry_run": true}' > "$OUTPUT"
+    echo "DRY RUN — no metrics checked (results: $OUTPUT)"
+    exit 0
+fi
 
-baseline_path = '$BASELINE'
-output_path = '$OUTPUT'
+# Build the comparison set before provisioning. Local latency measurements
+# cannot be compared with the detection and tracking data from cloud runs.
+cloud_baseline="$(python3 - "$BASELINE" <<'PYTHON'
+import json
+import sys
 
 LOWER_IS_BETTER = {'id_switches', 'fragmentations', 'total_fp', 'total_fn'}
 
-with open(baseline_path) as f:
+with open(sys.argv[1]) as f:
     bl = json.load(f)
 
-# BaselineCapture format: { scenarios: { name: { detection: {...}, tracking: {...} } } }
-# Flatten into metrics dict for the PR comment renderer.
+# Flatten BaselineCapture scenarios into a flat metrics dict.
 flat = {}
 for scenario, data in bl.get('scenarios', {}).items():
     for section in ('detection', 'tracking'):
         for metric, value in data.get(section, {}).items():
+            if (type(value) not in (int, float) or value == 0
+                    or not -sys.float_info.max <= value <= sys.float_info.max):
+                continue
             key = f'{scenario}.{section}.{metric}'
             flat[key] = {
                 'value': value,
@@ -66,23 +71,12 @@ for scenario, data in bl.get('scenarios', {}).items():
                 'direction': 'lower_is_better' if metric in LOWER_IS_BETTER else 'higher_is_better',
             }
 
-results = {'metrics': {}, 'cost': 0, 'duration_min': 0, 'dry_run': True}
-for key, val in flat.items():
-    results['metrics'][key] = {
-        'baseline': val['value'],
-        'current': val['value'],
-        'threshold': val['threshold'],
-        'passed': True,
-    }
-
-with open(output_path, 'w') as f:
-    json.dump(results, f, indent=2)
-
-passed = sum(1 for m in results['metrics'].values() if m['passed'])
-total = len(results['metrics'])
-print(f'Dry run: {passed}/{total} metrics passing')
-print(f'Results written to {output_path}')
-"
+print(json.dumps(flat))
+PYTHON
+)"
+if [[ "$cloud_baseline" == '{}' ]]; then
+    printf '%s\n' '{"metrics": {}, "dry_run": false, "cost": 0, "duration_min": 0}' > "$OUTPUT"
+    echo "NOT CHECKED — no cloud-comparable baseline metrics (results: $OUTPUT)"
     exit 0
 fi
 
@@ -154,25 +148,11 @@ scp ${SSH_OPTS} "ubuntu@$INSTANCE_IP:/tmp/depth_metrics.json" /tmp/raw_depth_met
 
 # Step 5: Compare against baseline and generate results JSON
 echo "--- Step 5: Comparing against baseline ---"
-python3 << COMPARE_EOF
+python3 - "$cloud_baseline" "$OUTPUT" <<'COMPARE_EOF'
 import json
+import sys
 
-LOWER_IS_BETTER = {'id_switches', 'fragmentations', 'total_fp', 'total_fn'}
-
-with open('$BASELINE') as f:
-    bl = json.load(f)
-
-# Flatten BaselineCapture scenarios into a flat metrics dict.
-flat = {}
-for scenario, data in bl.get('scenarios', {}).items():
-    for section in ('detection', 'tracking'):
-        for metric, value in data.get(section, {}).items():
-            key = f'{scenario}.{section}.{metric}'
-            flat[key] = {
-                'value': value,
-                'threshold': 0.05,
-                'direction': 'lower_is_better' if metric in LOWER_IS_BETTER else 'higher_is_better',
-            }
+flat = json.loads(sys.argv[1])
 
 # Load raw metrics (may be empty if scenarios failed)
 try:
@@ -218,13 +198,16 @@ for key, val in flat.items():
         'passed': passed
     }
 
-passed_count = sum(1 for m in results['metrics'].values() if m['passed'])
-total_count = len(results['metrics'])
+checked = [m for m in results['metrics'].values() if m['current'] is not None]
+passed_count = sum(1 for m in checked if m['passed'])
 
-with open('$OUTPUT', 'w') as f:
+with open(sys.argv[2], 'w') as f:
     json.dump(results, f, indent=2)
 
-print(f'Results: {passed_count}/{total_count} metrics within threshold')
+if checked:
+    print(f'Results: {passed_count}/{len(checked)} measured metrics within threshold')
+else:
+    print('NOT CHECKED — no comparable metrics')
 COMPARE_EOF
 
 echo "Results written to $OUTPUT"

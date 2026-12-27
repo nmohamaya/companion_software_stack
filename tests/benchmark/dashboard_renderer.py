@@ -57,11 +57,15 @@ class ScenarioResult:
 
 @dataclass
 class ComparisonResult:
-    passed: bool = True
+    passed: bool = False
     scenarios: List[ScenarioResult] = field(default_factory=list)
     scenarios_checked: int = 0
     metrics_checked: int = 0
     metrics_failed: int = 0
+
+    @property
+    def not_checked(self) -> bool:
+        return self.metrics_checked == 0 and all(sc.found_in_current for sc in self.scenarios)
 
 
 def load_baseline(path: str) -> Optional[dict]:
@@ -137,7 +141,6 @@ def compare_scenarios(baseline: dict, current: dict,
         if name not in cur_scenarios:
             sc.found_in_current = False
             sc.passed = False
-            result.passed = False
             result.scenarios.append(sc)
             continue
 
@@ -169,11 +172,9 @@ def compare_scenarios(baseline: dict, current: dict,
                 sc.passed = False
                 result.metrics_failed += 1
 
-        if not sc.passed:
-            result.passed = False
-
         result.scenarios.append(sc)
 
+    result.passed = not result.not_checked and all(sc.passed for sc in result.scenarios)
     return result
 
 
@@ -189,6 +190,19 @@ def _deserialize_latency(val) -> Optional[dict]:
     return val if isinstance(val, dict) else None
 
 
+def _sampled_p95(stage) -> Optional[float]:
+    def positive_number(value):
+        return type(value) in (int, float) and 0 < value <= sys.float_info.max
+
+    if not isinstance(stage, dict):
+        return None
+    p95 = stage.get("p95_ns")
+    # Legacy profiles can omit count.
+    if positive_number(p95) and positive_number(stage.get("count", 1)):
+        return p95
+    return None
+
+
 def _compare_latency(bl_s: dict, cur_s: dict, thresholds: dict,
                      sc: ScenarioResult) -> None:
     bl_lat = _deserialize_latency(bl_s.get("latency"))
@@ -198,14 +212,15 @@ def _compare_latency(bl_s: dict, cur_s: dict, thresholds: dict,
 
     bl_stages = bl_lat.get("stages", {})
     cur_stages = cur_lat.get("stages", {})
-    threshold = thresholds.get("latency", 0.20)
+    if not isinstance(bl_stages, dict) or not isinstance(cur_stages, dict):
+        return
 
+    threshold = thresholds.get("latency", 0.20)
     for stage_name, bl_stage in bl_stages.items():
-        if stage_name not in cur_stages:
+        bl_p95 = _sampled_p95(bl_stage)
+        cur_p95 = _sampled_p95(cur_stages.get(stage_name))
+        if bl_p95 is None or cur_p95 is None:
             continue
-        cur_stage = cur_stages[stage_name]
-        bl_p95 = bl_stage.get("p95_ns", 0.0)
-        cur_p95 = cur_stage.get("p95_ns", 0.0)
         metric_name = f"latency.{stage_name}.p95_ns"
         sc.metrics.append(_check_metric(metric_name, bl_p95, cur_p95, threshold))
 
@@ -272,7 +287,10 @@ def _scenario_summary_row(sc: ScenarioResult) -> str:
     lat_key = next((k for k in by_name if k.startswith("latency.")), None)
     lat_cell = cell(lat_key) if lat_key else "—"
 
-    status = "\u2705" if sc.passed else "\u274c"
+    if all(metric.skipped for metric in sc.metrics):
+        status = "Not checked"
+    else:
+        status = "\u2705" if sc.passed else "\u274c"
     return (f"| {safe_name} | {cell('micro_recall')} | {cell('micro_precision')} "
             f"| {cell('mean_ap')} | {cell('mota')} | {lat_cell} | {status} |")
 
@@ -283,7 +301,7 @@ def render_pr_comment(result: ComparisonResult,
     if thresholds is None:
         thresholds = DEFAULT_THRESHOLDS
 
-    status = "PASS" if result.passed else "FAIL"
+    status = "NOT CHECKED" if result.not_checked else ("PASS" if result.passed else "FAIL")
     lines = [
         "## Perception Benchmark Report",
         "",
@@ -300,12 +318,10 @@ def render_pr_comment(result: ComparisonResult,
     for sc in result.scenarios:
         lines.append(_scenario_summary_row(sc))
 
-    if result.scenarios_checked > 0 and result.metrics_checked == 0:
+    if result.not_checked:
         lines.extend([
             "",
-            "> \u26a0\ufe0f **All baseline metrics are zero (placeholder).** "
-            "No real comparison was performed. Populate baselines to enable "
-            "regression detection.",
+            "> No comparable baseline metrics were available.",
         ])
 
     regressions, improvements = _top_changes(result)
@@ -401,18 +417,26 @@ def render_full_report(result: ComparisonResult, baseline: dict,
                 )
 
         cur_lat = _deserialize_latency(cur_s.get("latency"))
-        if cur_lat and "stages" in cur_lat:
-            parts.append(f"\n**Latency stages ({safe_sc}):**\n")
-            parts.append("| Stage | p50 | p95 | p99 |")
-            parts.append("|-------|-----|-----|-----|")
-            for stage, vals in cur_lat["stages"].items():
+        cur_stages = cur_lat.get("stages", {}) if cur_lat else {}
+        latency_rows = []
+        if isinstance(cur_stages, dict):
+            for stage, vals in cur_stages.items():
+                p95_ns = _sampled_p95(vals)
+                if p95_ns is None:
+                    continue
                 safe_stage = _sanitize_md(stage)
                 p50 = vals.get("p50_ns", 0) / 1_000_000
-                p95 = vals.get("p95_ns", 0) / 1_000_000
+                p95 = p95_ns / 1_000_000
                 p99 = vals.get("p99_ns", 0) / 1_000_000
-                parts.append(
-                    f"| {safe_stage} | {p50:.1f}ms | {p95:.1f}ms "
-                    f"| {p99:.1f}ms |")
+                latency_rows.append(
+                    f"| {safe_stage} | {p50:.1f}ms | {p95:.1f}ms | {p99:.1f}ms |")
+        if latency_rows:
+            parts.extend([
+                f"\n**Latency stages ({safe_sc}):**\n",
+                "| Stage | p50 | p95 | p99 |",
+                "|-------|-----|-----|-----|",
+                *latency_rows,
+            ])
 
     parts.append("\n### Thresholds\n")
     parts.append("| Metric | Threshold |")
@@ -465,6 +489,8 @@ def main():
     else:
         print(render_full_report(result, baseline, current, thresholds), end="")
 
+    if result.not_checked:
+        return 3
     return 0 if result.passed else 1
 
 
