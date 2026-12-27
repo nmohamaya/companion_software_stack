@@ -96,7 +96,7 @@ bash deploy/build.sh --test-filter watchdog
 | [IPC — Core](#ipc--core) | 2 | 24 | SPSC ring buffer, message bus abstraction |
 | [IPC — Zenoh](#ipc--zenoh) | 3 | 121 | Zenoh pub/sub, services, SHM zero-copy, liveliness, network/wire format |
 | [IPC — Cross-Process Correlation](#ipc--cross-process-correlation) | 1 | 33 | Correlation IDs, ScopedCorrelation, WireHeader v2, SHM + log integration |
-| [HAL — Simulated](#hal--simulated) | 1 | 30 | Simulated hardware backends and HAL factory |
+| [HAL — Simulated](#hal--simulated) | 1 | 33 | Simulated hardware backends and HAL factory |
 | [HAL — Gazebo](#hal--gazebo) | 2 | 25 | Gazebo camera and IMU backends |
 | [HAL — MAVLink](#hal--mavlink) | 1 | 14 | MavlinkFCLink (MAVSDK-based flight controller) |
 | [HAL — Radar](#hal--radar) | 1 | 29 | IRadar interface, SimulatedRadar, factory, config, topic |
@@ -143,7 +143,7 @@ bash deploy/build.sh --test-filter watchdog
 | [Benchmark — Baseline Capture](#test_baseline_capturecpp--17-tests) | 1 | 17 | Metric accumulation, per-class breakdown with class names, multi-scenario insertion order, JSON round-trip (write + load + full field verification), latency content fidelity, tracking metrics (MOTP bounds, ID switches, fragmentations), empty/nonexistent/duplicate scenarios, malformed/wrong-schema JSON, state preservation on load failure |
 | [Benchmark — Baseline Comparator](#test_baseline_comparatorcpp--21-tests) | 1 | 21 | Regression detection (recall/precision/mAP/MOTA/MOTP/latency), configurable thresholds, zero-baseline skip, missing scenario detection, boundary tests, latency defensive paths, format rendering, partial failure |
 | Benchmark — Dashboard Renderer | 7 | 29 | Baseline loading (valid/missing/invalid/no-scenarios), scenario comparison (improvement/regression/boundary/zero-skip/missing/latency-string), PR comment rendering (sections/vacuous-warning/missing), full report rendering (detail/missing/skipped), top-changes ranking (higher/lower-is-better/skipped), latency deserialization, CLI main |
-| **Total** | **107 C++ + 5 shell + 1 Python** | **2205 (no SDK) / 2213 (+SDK) + 42 + 29 + 250+** | Includes the obstacle-radius, velocity-quality and radar mount-angle regressions. Use `ctest -N --test-dir build` for the configured count. |
+| **Total** | **107 C++ + 5 shell + 1 Python** | **2208 (no SDK) / 2216 (+SDK) + 42 + 29 + 250+** | Includes the obstacle-radius, velocity-quality and radar mount-angle regressions. Use `ctest -N --test-dir build` for the configured count. |
 
 ---
 
@@ -298,18 +298,18 @@ network configuration.
 
 ## HAL — Simulated
 
-### test_hal.cpp — 30 tests
+### test_hal.cpp — 33 tests
 
 **What it tests:** All 5 simulated hardware backends and the HAL factory.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `SimulatedCameraTest` | 5 | Open/close lifecycle, frame capture with valid dimensions, double-open rejection |
-| `SimulatedIMUTest` | 5 | Init/read lifecycle, accelerometer + gyroscope data plausibility, `is_active()` |
-| `SimulatedFCLinkTest` | 5 | Open/close, trajectory send, arm/disarm, mode switch, state receive |
-| `SimulatedGCSLinkTest` | 5 | Open/close, telemetry send, command poll |
-| `SimulatedGimbalTest` | 5 | Init, target set + update, image capture, recording toggle |
-| `HALFactoryTest` | 5 | Factory creates correct backend from `config.hal_backend` string |
+| `SimulatedCameraTest` | 4 | Open/close, frame dimensions, sequence progression, capture while closed |
+| `SimulatedIMUTest` | 3 | Init/read lifecycle, data plausibility, increasing timestamps |
+| `SimulatedFCLinkTest` | 6 | Open/close, trajectory send, arm/disarm, mode switch, state receive |
+| `SimulatedGCSLinkTest` | 7 | Open/close, telemetry send, command polling, configured RTL delay, disabled RTL, invalid delay |
+| `SimulatedGimbalTest` | 6 | Init, target set and update, image capture, recording toggle, pitch limits |
+| `HALFactoryTest` | 7 | Backend creation, backend defaults, unknown backend, one RTL after the default delay |
 
 **Key files under test:** `hal/hal_factory.h`, `hal/icamera.h`, `hal/iimu_source.h`, `hal/ifc_link.h`, `hal/igcs_link.h`, `hal/igimbal.h`
 

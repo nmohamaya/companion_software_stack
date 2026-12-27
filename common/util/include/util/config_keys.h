@@ -779,6 +779,9 @@ namespace hal {
 inline constexpr const char* BACKEND  = ".backend";
 inline constexpr const char* GZ_TOPIC = ".gz_topic";
 
+// Simulated GCS sub-key (appended to section prefix).
+inline constexpr const char* SIMULATED_RTL_AFTER_S = ".simulated_rtl_after_s";
+
 // Plugin sub-keys (appended to section prefix, used when backend == "plugin")
 inline constexpr const char* PLUGIN_PATH    = ".plugin_path";
 inline constexpr const char* PLUGIN_FACTORY = ".plugin_factory";

@@ -4443,3 +4443,10 @@ Issue #863 tracks that startup fault.
 A controlled run started the monitor after valid FC battery telemetry arrived.
 PX4 recorded takeoff and the planner reached NAVIGATE. The mission stalled
 before the first waypoint. The Scenario 02 check now uses the PX4 takeoff event.
+
+### 2026-12-27 — Scenario 02 automatic GCS RTL (Issue #893)
+
+The simulated GCS interrupted a slow software-rendered run after four of five
+waypoints. Scenario 02 now sets `comms.gcs.simulated_rtl_after_s` to zero,
+letting the runner enforce its deadline. HAL tests cover the default delay,
+a configured delay, and disabled injection.

@@ -330,6 +330,11 @@ Set to `[]` to disable HD-map and rely entirely on perception.
 | `backend` | string | `"simulated"` | GCS backend: `"simulated"` |
 | `udp_port` | int | `14550` | UDP port for GCS communication |
 | `telemetry_rate_hz` | int | `2` | Telemetry send rate |
+| `simulated_rtl_after_s` | float | `300.0` | Wall-clock seconds after opening the simulated link before it sends one return-to-launch (RTL) command. Set to `0` to disable automatic injection. |
+
+Scenario 02 sets `simulated_rtl_after_s` to `0` so slow Gazebo runs can
+finish the obstacle course within the runner's wall-clock budget. Explicit
+GCS commands and PX4 failsafes remain available.
 
 ---
 
