@@ -194,6 +194,45 @@ TEST(BaselineComparatorTest, ZeroBaselineReportsNotChecked) {
     }
 }
 
+TEST(BaselineComparatorTest, UnsampledLatencyIsNotChecked) {
+    constexpr auto sampled = R"({"stages":{"detector":{"count":5,"p95_ns":5000000}}})";
+    for (const char* unsampled : {
+             R"({"stages":{"detector":{"count":0}}})",
+             R"({"stages":{"detector":{"count":0,"p95_ns":0}}})",
+             R"({"stages":{"detector":{"count":0,"p95_ns":5000000}}})",
+             R"({"stages":{"detector":{"count":5,"p95_ns":0}}})",
+             R"({"stages":{"detector":{"count":5,"p95_ns":null}}})",
+         }) {
+        SCOPED_TRACE(unsampled);
+        BaselineCapture baseline;
+        baseline.add_scenario("s1").latency_json = sampled;
+        BaselineCapture current;
+        current.add_scenario("s1").latency_json = unsampled;
+
+        for (const auto& result :
+             {compare_baselines(baseline, current), compare_baselines(current, baseline)}) {
+            EXPECT_TRUE(result.not_checked());
+            EXPECT_FALSE(result.passed);
+            EXPECT_EQ(result.metrics_checked, 0u);
+        }
+    }
+}
+
+TEST(BaselineComparatorTest, OnlySampledLatencyStageIsChecked) {
+    BaselineCapture baseline;
+    baseline.add_scenario("s1").latency_json =
+        R"({"stages":{"detector":{"p95_ns":5000000},"tracker":{"p95_ns":5000000}}})";
+    BaselineCapture current;
+    current.add_scenario("s1").latency_json =
+        R"({"stages":{"detector":{"count":0,"p95_ns":0},"tracker":{"count":5,"p95_ns":6500000}}})";
+
+    const auto result = compare_baselines(baseline, current);
+    EXPECT_FALSE(result.not_checked());
+    EXPECT_FALSE(result.passed);
+    EXPECT_EQ(result.metrics_checked, 1u);
+    EXPECT_EQ(result.metrics_failed, 1u);
+}
+
 // -- Latency regression fails -------------------------------------------------
 
 TEST(BaselineComparatorTest, LatencyRegressionFails) {
