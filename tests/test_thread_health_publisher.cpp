@@ -197,7 +197,15 @@ TEST_F(ThreadHealthPublisherTest, ClassifiesSampledHeartbeatsWhileDiagnosticsAre
     });
     ThreadHealthPublisher publisher(pub, "blocked_scan", watchdog);
     clock.mock().advance_ms(51);
-    const auto callback_status = started.wait_for(2s);
+    // Let each scan interval elapse until the callback has actually started.
+    // A single advance can race with the watchdog setting its next deadline.
+    const auto deadline        = std::chrono::steady_clock::now() + 2s;
+    auto       callback_status = started.wait_for(1ms);
+    while (callback_status != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {
+        clock.mock().advance_ms(10);
+        callback_status = started.wait_for(1ms);
+    }
 
     registry.touch(trigger);
     registry.touch(worker);
