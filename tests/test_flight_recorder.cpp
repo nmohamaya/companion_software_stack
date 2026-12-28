@@ -293,6 +293,13 @@ TEST_F(FlightRecorderTest, RecordAndFlush) {
     auto result = read_log_file(path);
     ASSERT_TRUE(result.success);
     EXPECT_EQ(result.entries.size(), 10u);
+    EXPECT_EQ(recorder.buffered_bytes(), 0u);
+
+    recorder.record(topics::FC_STATE, WireMessageType::FC_STATE, FCState{}, 10);
+    auto next = read_log_file(recorder.flush());
+    ASSERT_TRUE(next.success);
+    ASSERT_EQ(next.entries.size(), 1u);
+    EXPECT_EQ(next.entries.front().header.wire_header.sequence, 10u);
 
     recorder.stop();
     EXPECT_FALSE(recorder.is_recording());
