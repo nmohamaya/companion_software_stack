@@ -106,7 +106,7 @@ bash deploy/build.sh --test-filter watchdog
 | [P6 — Payload Manager](#p6--payload-manager) | 1 | 9 | GimbalController servo simulation |
 | [P7 — System Monitor](#p7--system-monitor) | 2 | 53 | CPU/memory/thermal monitoring, ISysInfo abstraction, ProcessManager supervisor |
 | [Watchdog — Thread Heartbeat](#watchdog--thread-heartbeat) | 1 | 25 | ThreadHeartbeatRegistry, ScopedHeartbeat, ThreadWatchdog |
-| [Watchdog — Thread Health Publisher](#watchdog--thread-health-publisher) | 1 | 15 | ShmThreadHealth struct, ThreadHealthPublisher bridge |
+| [Watchdog — Thread Health Publisher](#watchdog--thread-health-publisher) | 1 | 16 | ThreadHealth structs and sampled heartbeat classification |
 | [Watchdog — Restart Policy](#watchdog--restart-policy) | 1 | 17 | RestartPolicy backoff/thermal, StackStatus, ProcessConfig from_json |
 | [Watchdog — Process Graph](#watchdog--process-graph) | 1 | 27 | Dual-edge dependency graph, topo sort, cascade targets, cycle detection |
 | [Utility](#utility) | 6 | 165 | Config, Result<T,E>, config validator, per-class config, JSON log sink, latency tracker |
@@ -1083,7 +1083,7 @@ concurrent callers are forbidden) — see the fixture/handler comments.
 
 ## Watchdog — Thread Health Publisher
 
-### test_thread_health_publisher.cpp — 15 tests
+### test_thread_health_publisher.cpp — 16 tests
 
 **What it tests:** Phase 2 of the Process & Thread Watchdog (Epic #88,
 Issue #90).  Two components:
@@ -1107,7 +1107,8 @@ without needing a real Zenoh backend.
 | `ThreadHealthPublisherTest` | `ZeroThreadsPublishesEmptySnapshot` | With no registered threads → publishes `num_threads=0`, process name set, timestamp > 0 | Validates the empty path doesn't crash or leave garbage |
 | | `SingleThreadPopulatesCorrectly` | 1 critical thread → snapshot has correct name, critical flag, healthy=true, non-zero timestamp | End-to-end single-thread path |
 | | `MultipleThreadsPopulateCorrectly` | 3 threads with mixed criticality → all 3 appear in snapshot with correct flags | Validates iteration over multiple heartbeat slots |
-| | `StuckThreadMarkedUnhealthy` | Thread not touched for 120ms (threshold=50ms) → `healthy=false` in snapshot | Core integration: watchdog stuck list → publisher output |
+| | `StuckThreadMarkedUnhealthy` | Thread not touched for 120ms (threshold=50ms) → `healthy=false` in snapshot | The report applies the watchdog threshold |
+| | `ClassifiesSampledHeartbeatsWhileDiagnosticsAreBlocked` | At threshold, just past it, and after a new beat | The published flags reflect the sampled ages while the diagnostic scan is blocked |
 | | `HealthyThreadMarkedHealthy` | Thread touched recently (within 200ms threshold) → `healthy=true` | Negative case: ensures healthy threads aren't falsely flagged |
 | | `MaxThreadsSaturates` | 16 threads registered → `num_threads=16`, all timestamps set | Boundary test at `kMaxTrackedThreads` |
 | | `TimestampIsMonotonic` | Two publishes 1ms apart → `ts2 > ts1` | Catches stale snapshot timestamps |
