@@ -265,6 +265,31 @@ TEST_F(ConfigValidatorTest, DefaultConfigPassesAllSchemas) {
     check("system_monitor", drone::util::system_monitor_schema());
 }
 
+TEST_F(ConfigValidatorTest, CommsSchemaAcceptsNumericRtlDelays) {
+    for (const char* json :
+         {R"({"comms":{"gcs":{}}})", R"({"comms":{"gcs":{"simulated_rtl_after_s":0}}})",
+          R"({"comms":{"gcs":{"simulated_rtl_after_s":5.5}}})"}) {
+        SCOPED_TRACE(json);
+        load_json(json);
+        EXPECT_TRUE(validate(cfg_, drone::util::comms_schema()).is_ok());
+    }
+}
+
+TEST_F(ConfigValidatorTest, CommsSchemaRejectsMalformedRtlDelays) {
+    for (const char* json : {R"({"comms":{"gcs":{"simulated_rtl_after_s":"0"}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":false}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":null}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":-1}}})"}) {
+        SCOPED_TRACE(json);
+        load_json(json);
+        const auto result = validate(cfg_, drone::util::comms_schema());
+        ASSERT_TRUE(result.is_err());
+        ASSERT_EQ(result.error().size(), 1u);
+        EXPECT_NE(result.error().front().find("comms.gcs.simulated_rtl_after_s"),
+                  std::string::npos);
+    }
+}
+
 // ─── Bool field ──────────────────────────────────────────────
 
 TEST_F(ConfigValidatorTest, BoolField) {

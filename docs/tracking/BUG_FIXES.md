@@ -1984,6 +1984,7 @@ The runner reported 20 of 21 checks because the mission never completed.
 
 The simulated backend now reads `comms.gcs.simulated_rtl_after_s`. Scenario 02
 sets it to zero to disable the timed injection. The default remains 300 seconds.
+Comms validates the value before opening links and rejects malformed delays at startup.
 To reproduce the original failure, run Scenario 02 on the affected software
 renderer at commit `47f949c` with the Gazebo progress clock enabled and
 `--timeout 420`. Search `comms.log` for `Simulated RTL command from GCS` and

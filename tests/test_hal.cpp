@@ -297,10 +297,16 @@ TEST(SimulatedGCSLinkTest, ZeroDisablesAutomaticRtl) {
     EXPECT_FALSE(gcs->poll_command().valid);
 }
 
-TEST(SimulatedGCSLinkTest, NegativeRtlDelayIsInvalid) {
-    drone::Config cfg;
-    ASSERT_TRUE(cfg.load(create_temp_config(R"({"comms":{"gcs":{"simulated_rtl_after_s":-1}}})")));
-    EXPECT_THROW((void)drone::hal::create_gcs_link(cfg, "comms.gcs"), std::invalid_argument);
+TEST(SimulatedGCSLinkTest, InvalidRtlDelayIsRejectedByFactory) {
+    for (const char* json : {R"({"comms":{"gcs":{"simulated_rtl_after_s":"0"}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":false}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":null}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":-1}}})"}) {
+        SCOPED_TRACE(json);
+        drone::Config cfg;
+        ASSERT_TRUE(cfg.load(create_temp_config(json)));
+        EXPECT_THROW((void)drone::hal::create_gcs_link(cfg, "comms.gcs"), std::invalid_argument);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════
