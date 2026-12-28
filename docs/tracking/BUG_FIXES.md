@@ -1845,6 +1845,14 @@ ordinary mission pause can resume.
 
 ## System Monitor (Process 7)
 
+### 2026-12-28 — Thread health could report a stalled worker as healthy (Issue #870)
+
+The health publisher attached a fresh timestamp to flags from the watchdog's
+last diagnostic scan. A blocked diagnostic callback could delay the next scan,
+leaving those flags out of date. Published health now applies the watchdog
+threshold to the heartbeat timestamp included in each report. The regression
+holds the diagnostics callback open and checks expiration and recovery.
+
 ---
 
 ### Fix #12 — ProcessManager `restart_count` Never Incremented

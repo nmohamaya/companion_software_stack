@@ -97,14 +97,18 @@ public:
         return stuck_names_;
     }
 
+    /// Apply the watchdog threshold to one sampled heartbeat.
+    [[nodiscard]] bool is_stuck(uint64_t last_ns, uint64_t now_ns) const {
+        return last_ns != 0 && last_ns <= now_ns && now_ns - last_ns > stuck_threshold_ns();
+    }
+
     /// Read live heartbeats independently of the diagnostic scan and its callbacks.
     [[nodiscard]] std::optional<ThreadHeartbeat> critical_stuck_thread() const {
-        const auto snapshot  = ThreadHeartbeatRegistry::instance().snapshot();
-        const auto now_ns    = get_clock().now_ns();
-        const auto threshold = stuck_threshold_ns();
+        const auto snapshot = ThreadHeartbeatRegistry::instance().snapshot();
+        const auto now_ns   = get_clock().now_ns();
         for (const auto& beat : snapshot) {
             const auto last = beat.last_touch_ns.load(std::memory_order_relaxed);
-            if (beat.is_critical && last != 0 && last <= now_ns && now_ns - last > threshold) {
+            if (beat.is_critical && is_stuck(last, now_ns)) {
                 return beat;
             }
         }
@@ -147,7 +151,7 @@ private:
         for (size_t i = 0; i < snap.count; ++i) {
             const auto& beat = snap[i];
             const auto  last = beat.last_touch_ns.load(std::memory_order_relaxed);
-            if (last == 0 || last > now_ns || now_ns - last <= threshold_ns) continue;
+            if (!is_stuck(last, now_ns)) continue;
 
             stuck.set(i);
             new_stuck.emplace_back(beat.name);

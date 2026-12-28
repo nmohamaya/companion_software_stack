@@ -3,11 +3,13 @@
 // Phase 2 of the Process & Thread Watchdog (Epic #88, Issue #90).
 
 #include "ipc/ipc_types.h"
+#include "util/mock_clock.h"
 #include "util/thread_health_publisher.h"
 #include "util/thread_heartbeat.h"
 #include "util/thread_watchdog.h"
 
 #include <cstring>
+#include <future>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -170,6 +172,61 @@ TEST_F(ThreadHealthPublisherTest, StuckThreadMarkedUnhealthy) {
     EXPECT_STREQ(h.threads[0].name, "worker");
     EXPECT_FALSE(h.threads[0].healthy);  // marked stuck
     EXPECT_TRUE(h.threads[0].critical);
+}
+
+TEST_F(ThreadHealthPublisherTest, ClassifiesSampledHeartbeatsWhileDiagnosticsAreBlocked) {
+    using namespace std::chrono_literals;
+    ScopedMockClock    clock;
+    MockPublisher      pub;
+    std::promise<void> diagnostic_started;
+    auto               started = diagnostic_started.get_future();
+    std::promise<void> resume_diagnostics;
+    auto               resume         = resume_diagnostics.get_future();
+    bool               first_callback = true;
+    auto&              registry       = ThreadHeartbeatRegistry::instance();
+    const auto         trigger        = registry.register_thread("diagnostic_trigger");
+    const auto         worker         = registry.register_thread("critical_worker", true);
+    registry.touch(trigger);
+
+    ThreadWatchdog watchdog(ThreadWatchdog::Config{50ms, 1ms});
+    watchdog.set_stuck_callback([&](const ThreadHeartbeat&) {
+        if (!first_callback) return;
+        first_callback = false;
+        diagnostic_started.set_value();
+        resume.wait();
+    });
+    ThreadHealthPublisher publisher(pub, "blocked_scan", watchdog);
+    clock.mock().advance_ms(51);
+    // Let each scan interval elapse until the callback has actually started.
+    // A single advance can race with the watchdog setting its next deadline.
+    const auto deadline        = std::chrono::steady_clock::now() + 2s;
+    auto       callback_status = started.wait_for(1ms);
+    while (callback_status != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {
+        clock.mock().advance_ms(10);
+        callback_status = started.wait_for(1ms);
+    }
+
+    registry.touch(trigger);
+    registry.touch(worker);
+    clock.mock().advance_ms(50);
+    publisher.publish_snapshot();
+    const auto at_threshold = pub.last();
+    clock.mock().advance_ns(1);
+    publisher.publish_snapshot();
+    const auto expired = pub.last();
+    registry.touch(worker);
+    publisher.publish_snapshot();
+    const auto recovered = pub.last();
+    resume_diagnostics.set_value();
+
+    ASSERT_EQ(callback_status, std::future_status::ready);
+    ASSERT_EQ(at_threshold.num_threads, 2u);
+    EXPECT_TRUE(at_threshold.threads[0].healthy);
+    EXPECT_TRUE(at_threshold.threads[1].healthy);
+    EXPECT_FALSE(expired.threads[1].healthy);
+    EXPECT_EQ(expired.timestamp_ns - expired.threads[1].last_ns, 50'000'001u);
+    EXPECT_TRUE(recovered.threads[1].healthy);
 }
 
 TEST_F(ThreadHealthPublisherTest, HealthyThreadMarkedHealthy) {

@@ -13,13 +13,11 @@
 #include "util/thread_watchdog.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace drone::util {
 
 /// Publishes ThreadHeartbeatRegistry snapshots as ThreadHealth via the
-/// provided IPublisher.  Automatically marks threads that the watchdog has
-/// flagged as stuck with `healthy = false`.
+/// provided IPublisher using the watchdog's threshold and the reported heartbeat times.
 ///
 /// Usage in a process's main loop:
 ///
@@ -40,16 +38,15 @@ public:
         safe_name_copy(process_name_, process);
     }
 
-    /// Take a snapshot of the heartbeat registry, cross-reference with
-    /// watchdog stuck-thread detection, and publish the result.
+    /// Classify and publish a single snapshot of the heartbeat registry.
     void publish_snapshot() {
         drone::ipc::ThreadHealth health{};
         std::copy(std::begin(process_name_), std::end(process_name_),
                   std::begin(health.process_name));
 
         // Snapshot registered heartbeats (stack-allocated — no heap)
-        auto snap  = ThreadHeartbeatRegistry::instance().snapshot();
-        auto stuck = watchdog_.get_stuck_threads();
+        const auto snap     = ThreadHeartbeatRegistry::instance().snapshot();
+        health.timestamp_ns = get_clock().now_ns();
 
         // Use snap.count — not a separate count() call — to avoid a
         // TOCTOU race where a concurrent register_thread() bumps count_
@@ -58,25 +55,16 @@ public:
             std::min(snap.count, static_cast<size_t>(drone::ipc::kMaxTrackedThreads)));
 
         for (uint8_t i = 0; i < health.num_threads; ++i) {
-            auto& dst = health.threads[i];
-            auto& src = snap[i];
+            auto&       dst = health.threads[i];
+            const auto& src = snap[i];
 
             std::fill_n(dst.name, sizeof(dst.name), '\0');
             std::copy(std::begin(src.name), std::end(src.name), std::begin(dst.name));
             dst.critical = src.is_critical;
             dst.last_ns  = src.last_touch_ns.load(std::memory_order_relaxed);
 
-            // A thread is unhealthy if the watchdog flagged it as stuck
-            dst.healthy = true;
-            for (const auto& s : stuck) {
-                if (std::strncmp(s.c_str(), src.name, sizeof(src.name)) == 0) {
-                    dst.healthy = false;
-                    break;
-                }
-            }
+            dst.healthy = !watchdog_.is_stuck(dst.last_ns, health.timestamp_ns);
         }
-
-        health.timestamp_ns = get_clock().now_ns();
 
         pub_.publish(health);
     }
