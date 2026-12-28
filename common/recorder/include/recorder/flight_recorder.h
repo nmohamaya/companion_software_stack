@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -91,12 +92,11 @@ public:
     /// Access all entries (oldest first).
     [[nodiscard]] const std::deque<RecordEntry>& entries() const { return entries_; }
 
-    /// Detach the current entries, leaving an empty buffer with the same capacity.
-    [[nodiscard]] std::deque<RecordEntry> take_entries() {
-        std::deque<RecordEntry> detached;
-        detached.swap(entries_);
+    /// Detach the entries into a caller-provided empty deque without allocating.
+    void swap_out(std::deque<RecordEntry>& empty) noexcept {
+        assert(empty.empty());
+        empty.swap(entries_);
         current_bytes_ = 0;
-        return detached;
     }
 
     /// Current total serialized size in bytes.
@@ -312,10 +312,11 @@ public:
     /// record() is not blocked during file I/O.
     /// Returns the path of the written file, or empty string on failure.
     [[nodiscard]] std::string flush() {
-        const auto snapshot = [this] {
+        std::deque<RecordEntry> snapshot;
+        {
             std::lock_guard<std::mutex> lock(mutex_);
-            return ring_buffer_.take_entries();
-        }();
+            ring_buffer_.swap_out(snapshot);
+        }
         if (snapshot.empty()) return "";
         const uint64_t start_ns = snapshot.front().header.wire_header.timestamp_ns;
         // Lock released — write to disk without blocking record()
