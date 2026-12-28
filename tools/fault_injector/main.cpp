@@ -19,6 +19,7 @@
 #include "ipc/ipc_types.h"
 #include "ipc/message_bus.h"
 #include "ipc/message_bus_factory.h"
+#include "util/config.h"
 
 #include <chrono>
 #include <cstdint>
@@ -64,11 +65,18 @@ static void print_info(const std::string& msg) {
 }
 
 // ── MessageBus-based publishing ─────────────────────────────
+static drone::Config g_ipc_config;
+
+static drone::ipc::MessageBus& injection_bus() {
+    static auto bus = drone::ipc::create_message_bus(g_ipc_config);
+    return bus;
+}
+
 /// Publish a message via the transport-agnostic MessageBus.
 /// Lazily creates the bus and caches publishers per topic.
 template<typename T>
 static void publish_via_bus(const std::string& topic, const T& msg) {
-    static auto bus = drone::ipc::create_message_bus("zenoh");
+    auto& bus = injection_bus();
     static std::unordered_map<std::string, std::unique_ptr<drone::ipc::IPublisher<T>>> pubs;
     static std::unordered_map<std::string, bool> first_advertise;
 
@@ -447,7 +455,8 @@ static int cmd_sequence(const std::string& json_file) {
 static void print_usage(const char* argv0) {
     std::cout << YELLOW << "Fault Injector — IPC-based fault injection for integration testing\n"
               << NC << "\nUsage:\n"
-              << "  " << argv0 << " <command> [args...]\n"
+              << "  " << argv0 << " [--config <path>] <command> [args...]\n"
+              << "  --config <path>               Match the stack's IPC settings\n"
               << "\nCommands:\n"
               << "  battery <percent>            Override FC battery level\n"
               << "  fc_disconnect                 Simulate FC link loss\n"
@@ -498,8 +507,23 @@ static bool safe_stoi(const char* s, int& out, const char* label) {
 // Main entry
 // ═══════════════════════════════════════════════════════════════
 int main(int argc, char* argv[]) {
+    const char* program = argv[0];
+    if (argc > 1 && std::strcmp(argv[1], "--config") == 0) {
+        if (argc < 4) {
+            print_usage(program);
+            return 1;
+        }
+        if (!g_ipc_config.load(argv[2])) {
+            print_err("Cannot load fault injector config: " + std::string(argv[2]));
+            return 1;
+        }
+        // Keep the command and its arguments at their existing offsets.
+        argc -= 2;
+        argv += 2;
+    }
+
     if (argc < 2) {
-        print_usage(argv[0]);
+        print_usage(program);
         return 1;
     }
 
@@ -567,12 +591,12 @@ int main(int argc, char* argv[]) {
         return cmd_sequence(argv[2]);
 
     } else if (cmd == "--help" || cmd == "-h" || cmd == "help") {
-        print_usage(argv[0]);
+        print_usage(program);
         return 0;
 
     } else {
         print_err("Unknown command: " + cmd);
-        print_usage(argv[0]);
+        print_usage(program);
         return 1;
     }
 }

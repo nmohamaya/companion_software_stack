@@ -794,7 +794,8 @@ with open(sys.argv[2], 'w') as f:
     json.dump(seq, f, indent=2)
 PYEOF
         echo -e "  Fault sequence: ${FAULT_SEQ_FILE}"
-        "${FAULT_INJECTOR}" sequence "$FAULT_SEQ_FILE" 2>&1 | tee "${SCENARIO_LOG_DIR}/fault_injector.log"
+        "${FAULT_INJECTOR}" --config "$MERGED_CONFIG" sequence "$FAULT_SEQ_FILE" 2>&1 |
+            tee "${SCENARIO_LOG_DIR}/fault_injector.log"
         check "Fault injection sequence completed" $?
     else
         echo -e "  ${YELLOW}WARNING: fault_injector not found at ${FAULT_INJECTOR}${NC}"

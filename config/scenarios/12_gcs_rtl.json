@@ -25,8 +25,8 @@
                 "warning_margin_m": 5.0
             },
             "waypoints": [
-                {"x": 10, "y": 0,  "z": 5, "yaw": 0,    "speed": 2.0, "payload_trigger": false},
-                {"x": 10, "y": 10, "z": 5, "yaw": 1.57, "speed": 2.0, "payload_trigger": false},
+                {"x": 30, "y": 0,  "z": 5, "yaw": 0,    "speed": 2.0, "payload_trigger": false},
+                {"x": 30, "y": 10, "z": 5, "yaw": 1.57, "speed": 2.0, "payload_trigger": false},
                 {"x": 0,  "y": 10, "z": 5, "yaw": 3.14, "speed": 2.0, "payload_trigger": false}
             ]
         }
@@ -34,30 +34,31 @@
     "fault_sequence": {
         "steps": [
             {
-                "delay_s": 5,
+                "delay_s": 12,
                 "action": "gcs_command",
                 "command": "rtl",
-                "_comment": "RTL mid-flight — must fire before simulated mission completes (~11s)"
+                "_comment": "Send the command during navigation while the route is in progress."
             }
         ]
     },
     "pass_criteria": {
         "log_contains": [
-            "TAKEOFF",
-            "EXECUTING",
-            "GCS command: RTL"
+            "TAKEOFF → NAVIGATE",
+            "GCS command: RTL",
+            "NAVIGATE → RTL"
         ],
         "log_must_not_contain": [
             "FAULT_BATTERY_RTL",
             "FAULT_FC_LINK_LOST",
             "FAULT_GEOFENCE_BREACH",
             "EMERGENCY_LAND",
-            "OBSTACLE COLLISION"
+            "OBSTACLE COLLISION",
+            "Mission complete"
         ]
     },
     "manual_controls": {
         "_comment": "Adjustable RTL timing",
-        "rtl_delay_range": {"min": 5, "max": 60, "default": 15, "unit": "s"},
+        "rtl_delay_range": {"min": 5, "max": 60, "default": 12, "unit": "s"},
         "notes": "RTL via GCS command should produce the same RTL behavior as fault-escalated RTL but through a different FSM code path."
     }
 }

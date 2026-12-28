@@ -10,10 +10,12 @@
     "config_overrides": {
         "mission_planner": {
             "takeoff_altitude_m": 5.0,
+            "cruise_speed_mps": 1.0,
             "static_obstacles": [],
+            "_comment_waypoints": "Keep the mission in navigation through the scheduled FC disconnect.",
             "waypoints": [
-                {"x": 10, "y": 0,  "z": 5, "yaw": 0,   "speed": 2.0, "payload_trigger": false},
-                {"x": 10, "y": 10, "z": 5, "yaw": 1.57, "speed": 2.0, "payload_trigger": false}
+                {"x": 35, "y": 0,  "z": 5, "yaw": 0,   "speed": 1.0, "payload_trigger": false},
+                {"x": 35, "y": 10, "z": 5, "yaw": 1.57, "speed": 1.0, "payload_trigger": false}
             ]
         },
         "fault_manager": {
@@ -39,7 +41,9 @@
     "pass_criteria": {
         "log_contains": [
             "FAULT_FC_LINK_LOST",
-            "LOITER"
+            "NAVIGATE → LOITER",
+            "LOITER → RTL",
+            "FC link lost — contingency RTL"
         ],
         "log_must_not_contain": [
             "FAULT_GEOFENCE_BREACH",
@@ -52,6 +56,6 @@
         "fc_link_lost_timeout_ms_range": {"min": 1000, "max": 10000, "default": 3000, "unit": "ms"},
         "fc_link_rtl_timeout_ms_range": {"min": 5000, "max": 60000, "default": 15000, "unit": "ms"},
         "disconnect_duration_editable": true,
-        "notes": "Modify delay_s of fc_reconnect step to test: (a) quick reconnect before RTL timeout, (b) late reconnect after RTL. Set fc_reconnect delay < 15s to test recovery before RTL."
+        "notes": "Keep the reconnect delay beyond the configured RTL timeout for this scenario. Use Scenario 15 to test quick recovery."
     }
 }

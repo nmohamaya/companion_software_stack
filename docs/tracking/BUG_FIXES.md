@@ -1991,6 +1991,15 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-28 — Scenario faults could miss the configured IPC session (Issue #895)
+
+The scenario launchers applied their merged profile to the stack. The fault
+injector opened a default Zenoh session, which could miss a stack using an
+explicit router or vehicle namespace. Scenario runners now pass the merged
+profile to `fault_injector --config` so both use the same IPC settings.
+The FC link-loss and GCS RTL scenarios now check the intended transitions
+during an active mission.
+
 ### 2026-12-27 — Scenario 02 RTL interrupted the final waypoint (Issue #893)
 
 On a software-rendered Gazebo run with a 420-second runner budget, P5 logged
