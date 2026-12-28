@@ -46,10 +46,12 @@
         "steps": []
     },
     "pass_criteria": {
+        "flight_recording": true,
         "log_contains": [
             "IDLE",
             "PREFLIGHT",
-            "TAKEOFF"
+            "TAKEOFF",
+            "Mission complete"
         ],
         "log_must_not_contain": [
             "FAULT_BATTERY_RTL",

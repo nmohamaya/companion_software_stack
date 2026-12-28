@@ -37,6 +37,7 @@ static void print_usage(const char* prog) {
         << "\nOptions:\n"
         << "  --speed <multiplier>  Playback speed (default: 1.0, 0=as fast as possible)\n"
         << "  --config <path>       Config file for IPC backend (default: config/default.json)\n"
+        << "  --verify              Validate a nonempty log without starting IPC\n"
         << "  --help                Show this help\n";
 }
 
@@ -44,6 +45,7 @@ int main(int argc, char* argv[]) {
     // ── Parse arguments ──────────────────────────────────────
     std::string logfile;
     float       speed       = 1.0f;
+    bool        verify      = false;
     std::string config_path = "config/default.json";
 
     for (int i = 1; i < argc; ++i) {
@@ -58,6 +60,10 @@ int main(int argc, char* argv[]) {
         }
         if (arg == "--config" && i + 1 < argc) {
             config_path = argv[++i];
+            continue;
+        }
+        if (arg == "--verify") {
+            verify = true;
             continue;
         }
         if (logfile.empty() && arg[0] != '-') {
@@ -95,10 +101,21 @@ int main(int argc, char* argv[]) {
     }
     if (log_result.entries.empty()) {
         DRONE_LOG_WARN("Log file is empty: {}", logfile);
-        return 0;
+        return verify ? 1 : 0;
     }
 
     DRONE_LOG_INFO("Loaded {} records from {}", log_result.entries.size(), logfile);
+    if (verify) {
+        drone::recorder::IReplayHandler verifier;
+        for (const auto& entry : log_result.entries) {
+            if (!drone::recorder::supports_replay_version(entry.header.wire_header.version) ||
+                !drone::recorder::dispatch_record(entry, verifier).dispatched) {
+                DRONE_LOG_ERROR("Unsupported or invalid record in {}", logfile);
+                return 1;
+            }
+        }
+        return 0;
+    }
 
     // ── Create message bus ───────────────────────────────────
     drone::Config cfg;
