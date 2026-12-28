@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -90,6 +91,13 @@ public:
 
     /// Access all entries (oldest first).
     [[nodiscard]] const std::deque<RecordEntry>& entries() const { return entries_; }
+
+    /// Detach the entries into a caller-provided empty deque without allocating.
+    void swap_out(std::deque<RecordEntry>& empty) noexcept {
+        assert(empty.empty());
+        empty.swap(entries_);
+        current_bytes_ = 0;
+    }
 
     /// Current total serialized size in bytes.
     [[nodiscard]] std::size_t current_bytes() const { return current_bytes_; }
@@ -232,7 +240,7 @@ struct ReadLogResult {
 ///   - start()/stop()/is_recording() use an atomic flag (lock-free).
 ///   - record() prepares the entry then acquires the mutex to push into the ring buffer.
 ///     Timestamp is captured inside the critical section to guarantee monotonic ordering.
-///   - flush() copies entries under the mutex, releases it, then writes to disk.
+///   - flush() detaches entries under the mutex, releases it, then writes to disk.
 ///   - entry_count()/buffered_bytes() acquire the mutex for consistent reads.
 ///
 /// Usage:
@@ -299,25 +307,17 @@ public:
     [[nodiscard]] bool is_recording() const { return recording_.load(std::memory_order_acquire); }
 
     /// Flush the ring buffer to a timestamped log file.
-    /// Copies entries under the lock, releases it, then writes to disk so
+    /// Detaches entries under the lock, releases it, then writes to disk so
     /// record() is not blocked during file I/O.
     /// Returns the path of the written file, or empty string on failure.
     [[nodiscard]] std::string flush() {
-        // Move entries out under the lock — O(1) swap avoids duplicating payload memory.
-        std::vector<RecordEntry> snapshot;
-        uint64_t                 start_ns = 0;
+        std::deque<RecordEntry> snapshot;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (ring_buffer_.size() == 0) return "";
-
-            // Move entries from deque into vector for writing
-            snapshot.reserve(ring_buffer_.size());
-            for (auto& e : ring_buffer_.entries()) {
-                snapshot.push_back(std::move(e));
-            }
-            start_ns = snapshot.front().header.wire_header.timestamp_ns;
-            ring_buffer_.clear();
+            ring_buffer_.swap_out(snapshot);
         }
+        if (snapshot.empty()) return "";
+        const uint64_t start_ns = snapshot.front().header.wire_header.timestamp_ns;
         // Lock released — write to disk without blocking record()
 
         // Create output directory if it doesn't exist

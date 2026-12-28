@@ -129,6 +129,25 @@ TEST(RecordRingBufferTest, ClearEmptiesBuffer) {
     EXPECT_EQ(buf.current_bytes(), 0u);
 }
 
+TEST(RecordRingBufferTest, SwapOutPreservesPayloadStorageAndResetsAccounting) {
+    RecordRingBuffer buf(1024 * 1024);
+    RecordEntry      entry;
+    entry.payload.resize(500 * 1024, 0x42);
+    buf.push(std::move(entry));
+    const auto* payload = buf.entries().front().payload.data();
+    const auto  bytes   = buf.current_bytes();
+
+    std::deque<RecordEntry> snapshot;
+    buf.swap_out(snapshot);
+
+    ASSERT_EQ(snapshot.size(), 1u);
+    EXPECT_EQ(snapshot.front().payload.data(), payload);
+    EXPECT_EQ(snapshot.front().serialized_size(), bytes);
+    EXPECT_EQ(buf.size(), 0u);
+    EXPECT_EQ(buf.current_bytes(), 0u);
+    EXPECT_EQ(buf.max_bytes(), 1024 * 1024u);
+}
+
 // ═══════════════════════════════════════════════════════════
 // Log file I/O tests
 // ═══════════════════════════════════════════════════════════
@@ -293,6 +312,13 @@ TEST_F(FlightRecorderTest, RecordAndFlush) {
     auto result = read_log_file(path);
     ASSERT_TRUE(result.success);
     EXPECT_EQ(result.entries.size(), 10u);
+    EXPECT_EQ(recorder.buffered_bytes(), 0u);
+
+    recorder.record(topics::FC_STATE, WireMessageType::FC_STATE, FCState{}, 10);
+    auto next = read_log_file(recorder.flush());
+    ASSERT_TRUE(next.success);
+    ASSERT_EQ(next.entries.size(), 1u);
+    EXPECT_EQ(next.entries.front().header.wire_header.sequence, 10u);
 
     recorder.stop();
     EXPECT_FALSE(recorder.is_recording());

@@ -106,6 +106,14 @@ Common issues when deploying ONNX models with OpenCV DNN in this project. If you
 
 ## IPC / Transport
 
+### 2026-12-28 — Flight recorder copied payloads while flushing (Issue #876)
+
+`FlightRecorder::flush()` moved from a const view of the ring buffer,
+which copied every payload while holding the recorder mutex. Flush now
+detaches the deque and resets the byte count under the mutex. It writes
+the detached entries after releasing the mutex. The recorder test checks
+that a second flush contains only the records written after the first one.
+
 ---
 
 ### Fix #346 — Stack Overflow in ZenohSubscriber::on_sample() for Large IPC Types (#294)
