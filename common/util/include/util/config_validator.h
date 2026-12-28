@@ -459,6 +459,9 @@ inline ConfigSchema comms_schema() {
     s.optional<int>(cfg_key::comms::mavlink::BAUD_RATE).range(1200, 4000000);
     s.optional<int>(cfg_key::comms::gcs::UDP_PORT).range(1, 65535);
     s.optional<int>(cfg_key::comms::gcs::TELEMETRY_RATE_HZ).range(1, 100);
+    s.optional<double>(cfg_key::comms::gcs::SIMULATED_RTL_AFTER_S)
+        .satisfies([](double delay) { return std::isfinite(delay) && delay >= 0.0; },
+                   "must be finite and nonnegative");
     return s;
 }
 

@@ -1975,6 +1975,22 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-27 — Scenario 02 RTL interrupted the final waypoint (Issue #893)
+
+On a software-rendered Gazebo run with a 420-second runner budget, P5 logged
+`[SimulatedGCSLink] Simulated RTL command from GCS` at 300 seconds after
+opening the link. P4 entered RTL with four of five waypoints complete.
+The runner reported 20 of 21 checks because the mission never completed.
+
+The simulated backend now reads `comms.gcs.simulated_rtl_after_s`. Scenario 02
+sets it to zero to disable the timed injection. The default remains 300 seconds.
+Comms validates the value before opening links and rejects malformed delays at startup.
+To reproduce the original failure, run Scenario 02 on the affected software
+renderer at commit `47f949c` with the Gazebo progress clock enabled and
+`--timeout 420`. Search `comms.log` for `Simulated RTL command from GCS` and
+`mission_planner.log` for the RTL transition. The regression tests in
+`test_hal.cpp` verify the default, custom, and disabled timers.
+
 ### 2026-12-22 — Unconfirmed takeoff could leave the planner waiting indefinitely (Issue #865)
 
 The comms process logged a failed TAKEOFF dispatch while the planner waited

@@ -212,7 +212,12 @@ template<typename Interface>
     DRONE_LOG_INFO("[HAL] Creating GCS link '{}' backend='{}'", section, backend);
 
     if (backend == "simulated") {
-        return std::make_unique<SimulatedGCSLink>();
+        const auto key = section + drone::cfg_key::hal::SIMULATED_RTL_AFTER_S;
+        if (!cfg.has(key)) return std::make_unique<SimulatedGCSLink>();
+
+        const auto delay = cfg.require<double>(key);
+        if (delay.is_err()) throw std::invalid_argument(delay.error().message());
+        return std::make_unique<SimulatedGCSLink>(delay.value());
     }
     // Future: if (backend == "udp") return std::make_unique<UDPGCSLink>();
 #ifdef HAVE_PLUGINS

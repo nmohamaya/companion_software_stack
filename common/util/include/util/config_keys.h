@@ -690,10 +690,11 @@ inline constexpr const char* RX_RATE_HZ        = "comms.mavlink.rx_rate_hz";
 }  // namespace mavlink
 
 namespace gcs {
-inline constexpr const char* SECTION           = "comms.gcs";
-inline constexpr const char* BACKEND           = "comms.gcs.backend";
-inline constexpr const char* UDP_PORT          = "comms.gcs.udp_port";
-inline constexpr const char* TELEMETRY_RATE_HZ = "comms.gcs.telemetry_rate_hz";
+inline constexpr const char* SECTION               = "comms.gcs";
+inline constexpr const char* BACKEND               = "comms.gcs.backend";
+inline constexpr const char* UDP_PORT              = "comms.gcs.udp_port";
+inline constexpr const char* TELEMETRY_RATE_HZ     = "comms.gcs.telemetry_rate_hz";
+inline constexpr const char* SIMULATED_RTL_AFTER_S = "comms.gcs.simulated_rtl_after_s";
 }  // namespace gcs
 
 }  // namespace comms
@@ -778,6 +779,9 @@ inline constexpr const char* OUTPUT_DIR  = "recorder.output_dir";
 namespace hal {
 inline constexpr const char* BACKEND  = ".backend";
 inline constexpr const char* GZ_TOPIC = ".gz_topic";
+
+// Simulated GCS sub-key (appended to section prefix).
+inline constexpr const char* SIMULATED_RTL_AFTER_S = ".simulated_rtl_after_s";
 
 // Plugin sub-keys (appended to section prefix, used when backend == "plugin")
 inline constexpr const char* PLUGIN_PATH    = ".plugin_path";

@@ -8,6 +8,7 @@
 #include "hal/igimbal.h"
 #include "hal/iimu_source.h"
 #include "util/config.h"
+#include "util/mock_clock.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -93,10 +94,21 @@ TEST_F(HALFactoryTest, CreateFCLinkReturnsNonNull) {
     EXPECT_EQ(fc->name(), "SimulatedFCLink");
 }
 
-TEST_F(HALFactoryTest, CreateGCSLinkReturnsNonNull) {
-    auto gcs = drone::hal::create_gcs_link(cfg_, "comms.gcs");
+TEST_F(HALFactoryTest, CreateGCSLinkWithDefaultRtlDelay) {
+    drone::util::ScopedMockClock clock;
+    auto                         gcs = drone::hal::create_gcs_link(cfg_, "comms.gcs");
     ASSERT_NE(gcs, nullptr);
     EXPECT_EQ(gcs->name(), "SimulatedGCSLink");
+    ASSERT_TRUE(gcs->open("0.0.0.0", 14550));
+
+    clock.mock().advance_s(300);
+    EXPECT_FALSE(gcs->poll_command().valid);
+    clock.mock().advance_ns(1);
+    const auto cmd = gcs->poll_command();
+    ASSERT_TRUE(cmd.valid);
+    EXPECT_EQ(cmd.type, drone::hal::GCSCommandType::RTL);
+    EXPECT_EQ(cmd.timestamp_ns, clock.mock().now_ns());
+    EXPECT_FALSE(gcs->poll_command().valid);
 }
 
 TEST_F(HALFactoryTest, CreateGimbalReturnsNonNull) {
@@ -252,10 +264,49 @@ TEST(SimulatedGCSLinkTest, SendTelemetryWhenDisconnectedFails) {
 
 TEST(SimulatedGCSLinkTest, PollCommandInitiallyNoCommand) {
     drone::hal::SimulatedGCSLink gcs;
+    EXPECT_FALSE(gcs.poll_command().valid);
     gcs.open("0.0.0.0", 14550);
     auto cmd = gcs.poll_command();
-    // RTL comes after 120s, so immediate poll should be invalid
     EXPECT_FALSE(cmd.valid);
+}
+
+TEST(SimulatedGCSLinkTest, ConfiguredRtlDelay) {
+    drone::util::ScopedMockClock clock;
+    drone::Config                cfg;
+    ASSERT_TRUE(cfg.load(create_temp_config(R"({"comms":{"gcs":{"simulated_rtl_after_s":5.5}}})")));
+    auto gcs = drone::hal::create_gcs_link(cfg, "comms.gcs");
+    ASSERT_TRUE(gcs->open("0.0.0.0", 14550));
+
+    clock.mock().advance_ns(5'500'000'000);
+    EXPECT_FALSE(gcs->poll_command().valid);
+    clock.mock().advance_ns(1);
+    const auto cmd = gcs->poll_command();
+    ASSERT_TRUE(cmd.valid);
+    EXPECT_EQ(cmd.type, drone::hal::GCSCommandType::RTL);
+}
+
+TEST(SimulatedGCSLinkTest, ZeroDisablesAutomaticRtl) {
+    drone::util::ScopedMockClock clock;
+    drone::Config                cfg;
+    ASSERT_TRUE(cfg.load(create_temp_config(R"({"comms":{"gcs":{"simulated_rtl_after_s":0}}})")));
+    auto gcs = drone::hal::create_gcs_link(cfg, "comms.gcs");
+    ASSERT_TRUE(gcs->open("0.0.0.0", 14550));
+
+    EXPECT_FALSE(gcs->poll_command().valid);
+    clock.mock().advance_s(420);
+    EXPECT_FALSE(gcs->poll_command().valid);
+}
+
+TEST(SimulatedGCSLinkTest, InvalidRtlDelayIsRejectedByFactory) {
+    for (const char* json : {R"({"comms":{"gcs":{"simulated_rtl_after_s":"0"}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":false}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":null}}})",
+                             R"({"comms":{"gcs":{"simulated_rtl_after_s":-1}}})"}) {
+        SCOPED_TRACE(json);
+        drone::Config cfg;
+        ASSERT_TRUE(cfg.load(create_temp_config(json)));
+        EXPECT_THROW((void)drone::hal::create_gcs_link(cfg, "comms.gcs"), std::invalid_argument);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════
