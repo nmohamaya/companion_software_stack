@@ -149,7 +149,8 @@ template<typename Container>
                   static_cast<std::streamsize>(entry.payload.size()));
     }
 
-    return out.good();
+    out.close();
+    return !out.fail();
 }
 
 /// Read all record entries from a log file.
@@ -322,19 +323,23 @@ public:
         // Create output directory if it doesn't exist
         std::error_code ec;
         std::filesystem::create_directories(output_dir_, ec);
-        if (ec) {
-            // Log warning but continue — the write below will fail if dir is missing
-        }
+        if (ec) return "";
 
         const auto now   = std::chrono::system_clock::now();
         const auto epoch = now.time_since_epoch();
-        const auto secs  = std::chrono::duration_cast<std::chrono::seconds>(epoch).count();
+        const auto ns    = std::chrono::duration_cast<std::chrono::nanoseconds>(epoch).count();
         const auto seq   = s_flush_seq_.fetch_add(1, std::memory_order_relaxed);
 
-        const std::string filename = output_dir_ + "/flight_" + std::to_string(secs) + "_" +
+        const std::string filename = output_dir_ + "/flight_" + std::to_string(ns) + "_" +
                                      std::to_string(seq) + ".flog";
-
-        if (!write_log_file(filename, snapshot, start_ns)) {
+        const std::string temporary = filename + ".tmp";
+        if (!write_log_file(temporary, snapshot, start_ns)) {
+            std::filesystem::remove(temporary, ec);
+            return "";
+        }
+        std::filesystem::rename(temporary, filename, ec);
+        if (ec) {
+            std::filesystem::remove(temporary, ec);
             return "";
         }
 

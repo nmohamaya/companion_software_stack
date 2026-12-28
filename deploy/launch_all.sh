@@ -59,10 +59,14 @@ echo "  Args     : ${extra_args[*]:-}"
 echo "══════════════════════════════════════════"
 
 PIDS=()
+RECORDER_PID=""
 
 cleanup() {
     echo ""
     echo "Shutting down all processes..."
+    if [[ -n "$RECORDER_PID" ]]; then
+        kill -SIGTERM "$RECORDER_PID" 2>/dev/null || true
+    fi
     for pid in "${PIDS[@]}"; do
         if kill -0 "$pid" 2>/dev/null; then
             kill -SIGINT "$pid" 2>/dev/null || true
@@ -75,9 +79,25 @@ cleanup() {
             kill -SIGKILL "$pid" 2>/dev/null || true
         fi
     done
+    if [[ -n "$RECORDER_PID" ]]; then
+        kill -SIGKILL "$RECORDER_PID" 2>/dev/null || true
+        wait "$RECORDER_PID" 2>/dev/null || true
+        RECORDER_PID=""
+    fi
     echo "All processes stopped."
 }
 trap cleanup EXIT INT TERM
+
+RECORDER_CONFIG="${CONFIG_PATH:-${PROJECT_DIR}/config/default.json}"
+if python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("recorder", {}).get("enabled") is not True)' \
+    "$RECORDER_CONFIG" 2>/dev/null; then
+    if [[ -x "${BIN_DIR}/flight_recorder" ]]; then
+        "${BIN_DIR}/flight_recorder" "${extra_args[@]}" --config "$RECORDER_CONFIG" &
+        RECORDER_PID=$!
+    else
+        echo "WARNING: Flight recording requested but flight_recorder is not built."
+    fi
+fi
 
 # ═══════════════════════════════════════════════════════════
 # Supervised mode: P7 fork+execs P1–P6 internally

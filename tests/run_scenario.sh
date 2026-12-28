@@ -364,6 +364,20 @@ echo ""
 echo "Phase 1: Merging configs..."
 merge_configs "$BASE_CONFIG" "$SCENARIO_FILE" "$MERGED_CONFIG"
 
+RECORDING_REQUIRED=$(json_get "$SCENARIO_FILE" "pass_criteria.flight_recording")
+if [[ "$RECORDING_REQUIRED" == "True" ]]; then
+    python3 - "$MERGED_CONFIG" <<'PYEOF'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+config = json.loads(path.read_text())
+config.setdefault("recorder", {})["output_dir"] = str(path.resolve().parent / "recordings")
+path.write_text(json.dumps(config, indent=4))
+PYEOF
+fi
+
 # Apply --ipc override (after merge so it takes top priority)
 if [[ -n "$IPC_BACKEND" ]]; then
     python3 - "$MERGED_CONFIG" "$IPC_BACKEND" <<'PYEOF'
@@ -407,6 +421,9 @@ if [[ "$DRY_RUN" == "true" ]]; then
     json_get_array "$SCENARIO_FILE" "pass_criteria.log_must_not_contain" | while read -r item; do
         echo "  log must NOT contain: ${item}"
     done
+    if [[ "$RECORDING_REQUIRED" == "True" ]]; then
+        echo "  flight recording must contain readable records"
+    fi
     echo ""
     echo -e "${YELLOW}DRY RUN complete — no processes were launched.${NC}"
     exit 0
@@ -426,13 +443,7 @@ rm -f /dev/shm/drone_* /dev/shm/detected_objects /dev/shm/slam_pose \
       /dev/shm/system_health /dev/shm/fc_commands /dev/shm/mission_upload \
       /dev/shm/fault_overrides 2>/dev/null || true
 
-cleanup_scenario() {
-    echo ""
-    echo "Cleaning up scenario..."
-    # If run directory still has _RUNNING suffix, rename to _ABORTED
-    if [[ -n "${SCENARIO_LOG_DIR:-}" && "$SCENARIO_LOG_DIR" == *_RUNNING ]]; then
-        SCENARIO_LOG_DIR=$(abort_run_dir "$SCENARIO_LOG_DIR")
-    fi
+stop_launcher() {
     if [[ -n "$LAUNCHER_PID" ]] && kill -0 "$LAUNCHER_PID" 2>/dev/null; then
         # A shell started in the background can inherit an ignored SIGINT.
         # Let the launcher forward its shutdown signal and flush process reports.
@@ -445,9 +456,20 @@ cleanup_scenario() {
             kill -SIGKILL "$LAUNCHER_PID" 2>/dev/null || true
         fi
     fi
+    wait "$LAUNCHER_PID" 2>/dev/null || true
+    LAUNCHER_PID=""
+}
+
+cleanup_scenario() {
+    echo ""
+    echo "Cleaning up scenario..."
+    stop_launcher
     # Also kill any child processes
     pkill -f "build/bin/(video_capture|perception|slam_vio_nav|mission_planner|comms|payload_manager|system_monitor)" 2>/dev/null || true
-    wait "$LAUNCHER_PID" 2>/dev/null || true
+    # If run directory still has _RUNNING suffix, rename to _ABORTED
+    if [[ -n "${SCENARIO_LOG_DIR:-}" && "$SCENARIO_LOG_DIR" == *_RUNNING ]]; then
+        SCENARIO_LOG_DIR=$(abort_run_dir "$SCENARIO_LOG_DIR")
+    fi
 }
 trap cleanup_scenario EXIT INT TERM
 
@@ -620,6 +642,24 @@ else
     done < <(json_get_array "$SCENARIO_FILE" "pass_criteria.shm_segments_exist")
 fi
 
+LAUNCHER_STOPPED_FOR_RECORDING=false
+if [[ "$RECORDING_REQUIRED" == "True" ]]; then
+    if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+        LAUNCHER_STOPPED_FOR_RECORDING=true
+    fi
+    stop_launcher
+    recording_status=1
+    for recording in "${SCENARIO_LOG_DIR}/recordings/"*.flog; do
+        if [[ ! -s "$recording" ]] ||
+            ! DRONE_LOG_DIR="$SCENARIO_LOG_DIR" "${BIN_DIR}/flight_replay" "$recording" --verify; then
+            recording_status=1
+            break
+        fi
+        recording_status=0
+    done
+    check "Flight recording exists and contains readable records" "$recording_status"
+fi
+
 # ── Results ───────────────────────────────────────────────────
 echo ""
 echo -e "${BOLD}════════════════════════════════════════════════════${NC}"
@@ -659,7 +699,8 @@ echo -e "  ${CYAN}Logs   : ${SCENARIO_LOG_DIR}${NC}"
 # Exit based on verification results + launcher health
 if [[ $FAIL -gt 0 ]]; then
     exit 1
-elif ! kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+elif [[ "$LAUNCHER_STOPPED_FOR_RECORDING" != "true" ]] &&
+    ! kill -0 "$LAUNCHER_PID" 2>/dev/null; then
     echo -e "${RED}Launcher process died unexpectedly${NC}"
     exit 1
 else

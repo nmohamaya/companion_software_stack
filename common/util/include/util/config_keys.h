@@ -768,6 +768,7 @@ inline constexpr const char* MIN_INTERVAL_S = "watchdog.stack_trace.min_interval
 // Flight Recorder
 // ═══════════════════════════════════════════════════════════
 namespace recorder {
+inline constexpr const char* ENABLED     = "recorder.enabled";
 inline constexpr const char* MAX_SIZE_MB = "recorder.max_size_mb";
 inline constexpr const char* OUTPUT_DIR  = "recorder.output_dir";
 }  // namespace recorder

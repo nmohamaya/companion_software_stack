@@ -397,6 +397,11 @@
         }
     },
 
+    "recorder": {
+        "enabled": false,
+        "max_size_mb": 64,
+        "output_dir": "/tmp/flight_logs"
+    },
     "watchdog": {
         "_comment": "Process watchdog configuration (Phase 4)",
         "thread_stuck_threshold_ms": 5000,
