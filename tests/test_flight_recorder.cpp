@@ -129,6 +129,25 @@ TEST(RecordRingBufferTest, ClearEmptiesBuffer) {
     EXPECT_EQ(buf.current_bytes(), 0u);
 }
 
+TEST(RecordRingBufferTest, SwapOutPreservesPayloadStorageAndResetsAccounting) {
+    RecordRingBuffer buf(1024 * 1024);
+    RecordEntry      entry;
+    entry.payload.resize(500 * 1024, 0x42);
+    buf.push(std::move(entry));
+    const auto* payload = buf.entries().front().payload.data();
+    const auto  bytes   = buf.current_bytes();
+
+    std::deque<RecordEntry> snapshot;
+    buf.swap_out(snapshot);
+
+    ASSERT_EQ(snapshot.size(), 1u);
+    EXPECT_EQ(snapshot.front().payload.data(), payload);
+    EXPECT_EQ(snapshot.front().serialized_size(), bytes);
+    EXPECT_EQ(buf.size(), 0u);
+    EXPECT_EQ(buf.current_bytes(), 0u);
+    EXPECT_EQ(buf.max_bytes(), 1024 * 1024u);
+}
+
 // ═══════════════════════════════════════════════════════════
 // Log file I/O tests
 // ═══════════════════════════════════════════════════════════

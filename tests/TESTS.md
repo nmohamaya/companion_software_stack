@@ -117,7 +117,7 @@ bash deploy/build.sh --test-filter watchdog
 | [P6 — Gimbal Auto-Tracker](#p6--gimbal-auto-tracker) | 1 | 25 | Gimbal auto-tracking of highest-priority tracked object |
 | [P3 — Rate Clamping](#p3--rate-clamping) | 1 | 27 | Config-driven loop rate clamping for P3 threads |
 | [P2 — Simulated Detector](#p2--simulated-detector) | 1 | 13 | SimulatedDetector extraction, detection generation |
-| [Flight Data Recorder](#flight-data-recorder) | 1 | 19 | Ring-buffer flight recorder, IPC replay |
+| [Flight Data Recorder](#flight-data-recorder) | 1 | 20 | Ring-buffer flight recorder, payload storage handoff, IPC replay |
 | [Cross-Cutting Interfaces](#cross-cutting-interfaces) | 1 | 7 | IProcessMonitor, ISysInfo |
 | [Integration (shell)](#integration-tests) | 2 | 42+ | Full-stack E2E: Zenoh smoke test, Gazebo SITL integration |
 | [IPC — Validation](#ipc--validation) | 1 | 56 | IPC struct validation (dimensions, NaN/Inf, oversized) |
