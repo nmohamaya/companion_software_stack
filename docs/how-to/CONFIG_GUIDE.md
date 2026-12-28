@@ -361,7 +361,7 @@ GCS commands and PX4 failsafes remain available.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `pose_stale_timeout_ms` | int | `500` | Pose data staleness threshold — triggers LOITER |
+| `pose_stale_timeout_ms` | int | `500` | Shared threshold for planner diagnostics and the stale-pose LOITER fault. Missing or future timestamps have no comparable age. |
 | `battery_warn_percent` | float | `30.0` | Battery level for WARN action |
 | `battery_rtl_percent` | float | `20.0` | Battery level for RTL action |
 | `battery_crit_percent` | float | `10.0` | Battery level for EMERGENCY_LAND action |

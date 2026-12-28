@@ -1165,6 +1165,15 @@ fields come from the same frame and that both readers wait for a valid sample.
 
 ## Mission Planner (Process 4)
 
+### 2026-12-28 — Pose freshness warnings could disagree with the fault decision (Issue #874)
+
+The inline diagnostic used a fixed threshold and subtracted a future pose
+timestamp as an unsigned value. The planner and fault manager now share the
+configured threshold and classify the timestamp before subtraction. Missing or
+future timestamps have no comparable age. The planner reports restoration when
+it receives a fresh pose, and the fault manager applies its existing escalation
+policy to stale poses.
+
 ---
 
 ### Fix #764c — D*Lite spurious "No path" when start/goal are on different z-planes (Issue #764, mode c)
