@@ -1445,6 +1445,9 @@ detections, FC state, trajectory, system health, and payload status with a
 10 ms pause between iterations. It records each newly observed sample once. Mission status triggers
 a flush when a new fault flag is observed. SIGINT and SIGTERM flush any
 remaining records before exit. File I/O runs in the recorder process.
+The headless launcher gives the recorder eight seconds to shut down after
+stopping the companion processes. A failed or timed-out flush fails the
+Scenario 25 shutdown check even when an earlier recording is readable.
 
 Headless runs use `deploy/launch_all.sh --config <profile>`. To record from
 another launcher, run `build/bin/flight_recorder --config <profile>` alongside

@@ -60,13 +60,39 @@ echo "════════════════════════�
 
 PIDS=()
 RECORDER_PID=""
+RECORDER_START_STATUS=0
+
+stop_recorder() {
+    if [[ -z "$RECORDER_PID" ]]; then
+        return "$RECORDER_START_STATUS"
+    fi
+
+    kill -SIGTERM "$RECORDER_PID" 2>/dev/null || true
+    for _ in {1..80}; do
+        kill -0 "$RECORDER_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$RECORDER_PID" 2>/dev/null; then
+        echo "ERROR: Flight recorder shutdown timed out. Sending SIGKILL." >&2
+        kill -SIGKILL "$RECORDER_PID" 2>/dev/null || true
+        return 124
+    fi
+
+    local status=0
+    wait "$RECORDER_PID" || status=$?
+    if (( status != 0 )); then
+        echo "ERROR: Flight recorder exited with status $status." >&2
+    else
+        echo "Flight recorder shut down successfully."
+    fi
+    return "$status"
+}
 
 cleanup() {
+    local status="$1"
+    trap '' INT TERM
     echo ""
     echo "Shutting down all processes..."
-    if [[ -n "$RECORDER_PID" ]]; then
-        kill -SIGTERM "$RECORDER_PID" 2>/dev/null || true
-    fi
     for pid in "${PIDS[@]}"; do
         if kill -0 "$pid" 2>/dev/null; then
             kill -SIGINT "$pid" 2>/dev/null || true
@@ -79,14 +105,12 @@ cleanup() {
             kill -SIGKILL "$pid" 2>/dev/null || true
         fi
     done
-    if [[ -n "$RECORDER_PID" ]]; then
-        kill -SIGKILL "$RECORDER_PID" 2>/dev/null || true
-        wait "$RECORDER_PID" 2>/dev/null || true
-        RECORDER_PID=""
-    fi
+    stop_recorder || status=$?
     echo "All processes stopped."
+    exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap 'cleanup "$?"' EXIT
+trap 'exit 0' INT TERM
 
 RECORDER_CONFIG="${CONFIG_PATH:-${PROJECT_DIR}/config/default.json}"
 if python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("recorder", {}).get("enabled") is not True)' \
@@ -95,7 +119,8 @@ if python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("reco
         "${BIN_DIR}/flight_recorder" "${extra_args[@]}" --config "$RECORDER_CONFIG" &
         RECORDER_PID=$!
     else
-        echo "WARNING: Flight recording requested but flight_recorder is not built."
+        echo "ERROR: Flight recording requested but flight_recorder is not built." >&2
+        RECORDER_START_STATUS=1
     fi
 fi
 

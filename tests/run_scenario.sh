@@ -390,6 +390,7 @@ with open(sys.argv[1], 'w') as f:
 PYEOF
 fi
 echo -e "  ${GREEN}✓${NC} Config merged → ${MERGED_CONFIG} (ipc=${IPC_BACKEND:-default})"
+RECORDING_ENABLED=$(json_get "$MERGED_CONFIG" "recorder.enabled")
 
 # Resolve effective IPC backend for transport-aware checks.
 EFFECTIVE_IPC="${IPC_BACKEND}"
@@ -444,26 +445,39 @@ rm -f /dev/shm/drone_* /dev/shm/detected_objects /dev/shm/slam_pose \
       /dev/shm/fault_overrides 2>/dev/null || true
 
 stop_launcher() {
-    if [[ -n "$LAUNCHER_PID" ]] && kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+    if [[ -z "$LAUNCHER_PID" ]]; then
+        return 0
+    fi
+    if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
         # A shell started in the background can inherit an ignored SIGINT.
         # Let the launcher forward its shutdown signal and flush process reports.
         kill -SIGTERM "$LAUNCHER_PID" 2>/dev/null || true
-        for _ in {1..50}; do
+        local polls=50 attempt
+        if [[ "$RECORDING_ENABLED" == "True" ]]; then
+            # The launcher waits for the stack first and then for the recorder.
+            polls=130
+        fi
+        for ((attempt = 0; attempt < polls; ++attempt)); do
             kill -0 "$LAUNCHER_PID" 2>/dev/null || break
             sleep 0.1
         done
         if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+            echo -e "${RED}Launcher shutdown timed out. Sending SIGKILL.${NC}"
             kill -SIGKILL "$LAUNCHER_PID" 2>/dev/null || true
+            LAUNCHER_PID=""
+            return 124
         fi
     fi
-    wait "$LAUNCHER_PID" 2>/dev/null || true
+    local status=0
+    wait "$LAUNCHER_PID" 2>/dev/null || status=$?
     LAUNCHER_PID=""
+    return "$status"
 }
 
 cleanup_scenario() {
     echo ""
     echo "Cleaning up scenario..."
-    stop_launcher
+    stop_launcher || true
     # Also kill any child processes
     pkill -f "build/bin/(video_capture|perception|slam_vio_nav|mission_planner|comms|payload_manager|system_monitor)" 2>/dev/null || true
     # If run directory still has _RUNNING suffix, rename to _ABORTED
@@ -642,12 +656,13 @@ else
     done < <(json_get_array "$SCENARIO_FILE" "pass_criteria.shm_segments_exist")
 fi
 
-LAUNCHER_STOPPED_FOR_RECORDING=false
 if [[ "$RECORDING_REQUIRED" == "True" ]]; then
-    if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
-        LAUNCHER_STOPPED_FOR_RECORDING=true
+    shutdown_status=0
+    if [[ "$RECORDING_ENABLED" != "True" ]] || ! kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+        shutdown_status=1
     fi
-    stop_launcher
+    stop_launcher || shutdown_status=$?
+    check "Flight recorder shutdown succeeded" "$shutdown_status"
     recording_status=1
     for recording in "${SCENARIO_LOG_DIR}/recordings/"*.flog; do
         if [[ ! -s "$recording" ]] ||
@@ -699,7 +714,7 @@ echo -e "  ${CYAN}Logs   : ${SCENARIO_LOG_DIR}${NC}"
 # Exit based on verification results + launcher health
 if [[ $FAIL -gt 0 ]]; then
     exit 1
-elif [[ "$LAUNCHER_STOPPED_FOR_RECORDING" != "true" ]] &&
+elif [[ "$RECORDING_REQUIRED" != "True" ]] &&
     ! kill -0 "$LAUNCHER_PID" 2>/dev/null; then
     echo -e "${RED}Launcher process died unexpectedly${NC}"
     exit 1
