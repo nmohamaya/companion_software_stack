@@ -101,7 +101,7 @@ bash deploy/build.sh --test-filter watchdog
 | [HAL — MAVLink](#hal--mavlink) | 1 | 14 | MavlinkFCLink (MAVSDK-based flight controller) |
 | [HAL — Radar](#hal--radar) | 1 | 29 | IRadar interface, SimulatedRadar, factory, config, topic |
 | [P2 — Perception](#p2--perception) | 6 | 219 | Kalman filter + Hungarian solver + per-class motion model, ByteTrack (two-stage IoU), fusion (UKF+camera+radar+dormant re-ID+covariance depth+height priors+radar-learned heights), color contour, YOLOv8, world transform |
-| [P4 — Mission Planner](#p4--mission-planner) | 8 | 236 | Mission FSM, FaultManager, StaticObstacleLayer, GCSCommandHandler, FaultResponseExecutor, MissionStateTick, D* Lite planner, ObstacleAvoider3D (+ per-class overrides) |
+| [P4 — Mission Planner](#p4--mission-planner) | 8 | 237 | Mission FSM, FaultManager, StaticObstacleLayer, GCSCommandHandler, FaultResponseExecutor, MissionStateTick, D* Lite planner, ObstacleAvoider3D (+ per-class overrides) |
 | [P5 — Comms](#p5--comms) | 1 | 13 | MavlinkSim and GCSLink |
 | [P6 — Payload Manager](#p6--payload-manager) | 1 | 9 | GimbalController servo simulation |
 | [P7 — System Monitor](#p7--system-monitor) | 2 | 53 | CPU/memory/thermal monitoring, ISysInfo abstraction, ProcessManager supervisor |
@@ -670,14 +670,15 @@ flight mission lifecycle plus the Issue #503 stuck detector.
 
 ---
 
-### test_fault_manager.cpp — 47 tests
+### test_fault_manager.cpp — 55 tests
 
 **What it tests:** `FaultManager` graceful degradation engine — config-driven
 fault evaluation with escalation-only policy.
 
 | Suite | Tests | What is validated |
 |-------|-------|-------------------|
-| `FaultManagerTest` | 41 | Nominal health → `NONE`, battery low → `WARN`, battery critical → `RTL`, thermal warning → `LOITER`, thermal critical → `EMERGENCY_LAND`, critical process death, pose staleness, FC link lost, escalation-only (never downgrade), loiter → RTL auto-escalation, high-water mark tracking, config overrides, geofence polygon/altitude checks, VIO quality degradation |
+| `FaultManagerTest` | 54 | Nominal health, battery and thermal escalation, process and FC loss, pose freshness across clock changes and configured limits, retained escalations, geofence and VIO quality |
+| `FaultFlagsStringTest` | 1 | Fault labels for reporting |
 
 **Key files under test:** `planner/fault_manager.h`
 

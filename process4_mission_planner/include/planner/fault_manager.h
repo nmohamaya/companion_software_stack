@@ -90,6 +90,24 @@ struct FaultConfig {
 // ═══════════════════════════════════════════════════════════
 class FaultManager {
 public:
+    enum class PoseFreshness { MISSING, CLOCK_AHEAD, FRESH, STALE };
+
+    struct PoseAge {
+        PoseFreshness freshness;
+        uint64_t      age_ns = 0;
+    };
+
+    /// Compare only timestamps from the same clock epoch. Future or missing data
+    /// cannot establish staleness or confirm that fresh poses have resumed.
+    [[nodiscard]] PoseAge classify_pose_age(uint64_t pose_ns, uint64_t now_ns) const {
+        if (pose_ns == 0) return {PoseFreshness::MISSING};
+        if (pose_ns > now_ns) return {PoseFreshness::CLOCK_AHEAD};
+        const uint64_t age_ns = now_ns - pose_ns;
+        return {age_ns > config_.pose_stale_timeout_ns ? PoseFreshness::STALE
+                                                       : PoseFreshness::FRESH,
+                age_ns};
+    }
+
     /// Construct with config-driven thresholds.
     /// @param cfg  Drone config — reads "fault_manager.*" keys.
     template<typename Config>
@@ -189,12 +207,9 @@ public:
         }
 
         // ── 2. Pose staleness ───────────────────────────────
-        if (pose_timestamp_ns > 0 && now_ns > pose_timestamp_ns) {
-            uint64_t age = now_ns - pose_timestamp_ns;
-            if (age > config_.pose_stale_timeout_ns) {
-                result.active_faults |= FAULT_POSE_STALE;
-                escalate(result, FaultAction::LOITER, "pose data stale");
-            }
+        if (classify_pose_age(pose_timestamp_ns, now_ns).freshness == PoseFreshness::STALE) {
+            result.active_faults |= FAULT_POSE_STALE;
+            escalate(result, FaultAction::LOITER, "pose data stale");
         }
 
         // ── 3. VIO health degradation ────────────────────────

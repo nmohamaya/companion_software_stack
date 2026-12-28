@@ -952,9 +952,8 @@ int main(int argc, char* argv[]) {
     //   1. Read inputs → 2. Pose staleness → 3. Obstacle cross-check →
     //   4. Geofence → 5. Fault evaluate → 6. GCS commands →
     //   7. Fault execute → 8. State tick → 9. Publish status
-    constexpr uint64_t kPoseStaleThresholdNs = 500'000'000ULL;
-    uint64_t           pose_stale_count      = 0;
-    uint64_t           loop_tick             = 0;
+    uint64_t pose_stale_count = 0;
+    uint64_t loop_tick        = 0;
 
     while (g_running.load(std::memory_order_acquire)) {
         drone::util::ThreadHeartbeatRegistry::instance().touch(planning_hb.handle());
@@ -1118,19 +1117,21 @@ int main(int argc, char* argv[]) {
         state_tick.start_if_disarmed(fsm, fc_state, now_ns);
 
         // ── 2. Pose staleness check (SAFETY CRITICAL, inline) ──
-        if (pose.timestamp_ns > 0 && (now_ns - pose.timestamp_ns) > kPoseStaleThresholdNs) {
+        const auto pose_age = fault_mgr.classify_pose_age(pose.timestamp_ns, now_ns);
+        using PoseFreshness = drone::planner::FaultManager::PoseFreshness;
+        if (pose_age.freshness == PoseFreshness::STALE) {
             ++pose_stale_count;
-            double age_ms = static_cast<double>(now_ns - pose.timestamp_ns) / 1e6;
-            diag.add_warning("PoseInput",
-                             "Stale pose: " + std::to_string(static_cast<int>(age_ms)) +
-                                 "ms old (threshold: " +
-                                 std::to_string(kPoseStaleThresholdNs / 1'000'000) + "ms)");
+            const auto age_ms       = pose_age.age_ns / 1'000'000;
+            const auto threshold_ms = fault_mgr.config().pose_stale_timeout_ns / 1'000'000;
+            diag.add_warning("PoseInput", "Stale pose: " + std::to_string(age_ms) +
+                                              "ms old (threshold: " + std::to_string(threshold_ms) +
+                                              "ms)");
             if (pose_stale_count == 1 || pose_stale_count % 50 == 0) {
                 DRONE_LOG_WARN("[Planner] STALE POSE detected "
-                               "(#{}, age={:.0f}ms) — position may be unreliable!",
+                               "(#{}, age={}ms) — position may be unreliable!",
                                pose_stale_count, age_ms);
             }
-        } else if (pose_stale_count > 0) {
+        } else if (pose_age.freshness == PoseFreshness::FRESH && pose_stale_count > 0) {
             DRONE_LOG_INFO("[Planner] Pose freshness restored after {} stale readings",
                            pose_stale_count);
             pose_stale_count = 0;

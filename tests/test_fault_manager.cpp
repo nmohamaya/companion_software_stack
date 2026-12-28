@@ -86,6 +86,36 @@ TEST(FaultManagerTest, NominalReturnsNone) {
     EXPECT_EQ(mgr.high_water_mark(), FaultAction::NONE);
 }
 
+TEST(FaultManagerTest, PoseFreshnessMatchesStaleFaultAcrossClockChanges) {
+    using Freshness           = FaultManager::PoseFreshness;
+    constexpr uint64_t now    = 1'000 * S;
+    auto               cfg    = default_cfg();
+    cfg.pose_stale_timeout_ns = 200 * MS;
+    FaultManager mgr(cfg);
+    const auto   health = make_healthy();
+    const auto   fc     = make_fc_ok();
+
+    const auto check = [&](uint64_t stamp, uint64_t sampled_now, Freshness expected,
+                           uint64_t expected_age) {
+        const auto age = mgr.classify_pose_age(stamp, sampled_now);
+        EXPECT_EQ(age.freshness, expected);
+        EXPECT_EQ(age.age_ns, expected_age);
+        const auto result = mgr.evaluate(health, fc, stamp, sampled_now);
+        EXPECT_EQ((result.active_faults & FAULT_POSE_STALE) != FAULT_NONE,
+                  expected == Freshness::STALE);
+    };
+
+    check(0, now, Freshness::MISSING, 0);
+    check(now + MS, now, Freshness::CLOCK_AHEAD, 0);
+    check(now, now, Freshness::FRESH, 0);
+    check(now - 200 * MS, now, Freshness::FRESH, 200 * MS);
+    check(now - 200 * MS - 1, now, Freshness::STALE, 200 * MS + 1);
+    check(now - 300 * MS, now, Freshness::STALE, 300 * MS);
+    check(0, now, Freshness::MISSING, 0);
+    check(now, now - MS, Freshness::CLOCK_AHEAD, 0);
+    check(now - 2 * MS, now - MS, Freshness::FRESH, MS);
+}
+
 // ═══════════════════════════════════════════════════════════
 // Critical process death → LOITER
 // ═══════════════════════════════════════════════════════════
