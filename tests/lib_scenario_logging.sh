@@ -249,6 +249,11 @@ generate_run_report() {
         # ── Verification Checks ──
         _report_verification_checks "$scenario_file" "$combined_log"
 
+        if [[ "$runner_type" == "cosys_airsim" && -f "${run_dir}/cosys_collision_check.log" ]]; then
+            echo ""
+            sed 's/^/  /' "${run_dir}/cosys_collision_check.log"
+        fi
+
         # ── Overall Assessment ──
         _report_overall_assessment "$mp_log" "$perc_log" "$result" "$pass_count" "$total_count"
 

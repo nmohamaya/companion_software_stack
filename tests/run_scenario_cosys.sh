@@ -40,6 +40,8 @@
 #                           The runner rewrites trace_path to
 #                           <scenario_log_dir>/path_a_voxel_trace.jsonl so every
 #                           run is self-contained.
+#   flight_quality_gates.contact_allowlist   Extra exact Cosys collider names
+#                           allowed alongside Ground.
 #
 # Environment variables:
 #   COSYS_DIR    Path to Cosys-AirSim (default: third_party/cosys-airsim if present)
@@ -59,6 +61,7 @@ BIN_DIR="${PROJECT_DIR}/build/bin"
 SCENARIOS_DIR="${PROJECT_DIR}/config/scenarios"
 DEPLOY_DIR="${PROJECT_DIR}/deploy"
 FAULT_INJECTOR="${BIN_DIR}/fault_injector"
+TELEMETRY_POLLER="${BIN_DIR}/cosys_telemetry_poller"
 # Default base config: picked at scenario-load time.  Order of precedence:
 #   1. --base-config CLI flag (explicit override)
 #   2. scenario.base_config field inside the scenario JSON (self-describing)
@@ -314,6 +317,11 @@ check_prerequisites() {
     fi
     if [[ ! -d "$BIN_DIR" ]]; then
         echo -e "${RED}ERROR: Build directory not found. Run: bash deploy/build.sh${NC}"
+        ok=false
+    fi
+    if [[ "$DRY_RUN" == "false" && ! -x "$TELEMETRY_POLLER" ]]; then
+        echo -e "${RED}ERROR: Required collision poller missing: ${TELEMETRY_POLLER}${NC}"
+        echo -e "${RED}       Build with Cosys-AirSim support.${NC}"
         ok=false
     fi
     if [[ -n "$BASE_CONFIG" && ! -f "$BASE_CONFIG" ]]; then
@@ -621,6 +629,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     done
     echo ""
     echo "Pass criteria:"
+    echo "  Cosys collision telemetry must cover the flight and contain no obstacle contacts"
     json_get_array "$SCENARIO_FILE" "pass_criteria.log_contains" | while read -r item; do
         echo "  log MUST contain: ${item}"
     done
@@ -672,6 +681,26 @@ done
 UE5_PID=""
 COMPANION_PIDS=()
 SCENE_STAMP=""    # Populated if scenario declares scene.file and spawn succeeds
+TELEMETRY_PID=""
+TELEMETRY_LOG="${SCENARIO_LOG_DIR}/cosys_telemetry.jsonl"
+COLLISION_WINDOW="${SCENARIO_LOG_DIR}/collision_window.txt"
+
+stop_telemetry_poller() {
+    local pid="$TELEMETRY_PID" signal_status=0 attempt
+    TELEMETRY_PID=""
+    [[ -n "$pid" ]] || return 1
+    kill -SIGTERM "$pid" 2>/dev/null || signal_status=1
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" || return 1
+            return "$signal_status"
+        fi
+        sleep 0.1
+    done
+    kill -SIGKILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 1
+}
 
 cleanup_scenario() {
     echo ""
@@ -680,11 +709,7 @@ cleanup_scenario() {
         SCENARIO_LOG_DIR=$(abort_run_dir "$SCENARIO_LOG_DIR")
     fi
     # Stop telemetry poller first so its JSONL flushes before UE5 goes away.
-    if [[ -n "${TELEMETRY_PID:-}" ]] && kill -0 "$TELEMETRY_PID" 2>/dev/null; then
-        kill -SIGTERM "$TELEMETRY_PID" 2>/dev/null || true
-        sleep 1
-        kill -SIGKILL "$TELEMETRY_PID" 2>/dev/null || true
-    fi
+    stop_telemetry_poller || true
     # Destroy RPC-spawned scene objects while UE5 is still alive.
     # Best-effort: failures are non-fatal (stamp file left behind for manual cleanup).
     if [[ -n "$SCENE_STAMP" && -f "$SCENE_STAMP" ]] \
@@ -896,6 +921,25 @@ rm -f /dev/shm/zenoh_shm_* /dev/shm/drone_* \
 # malformed --config (PR #704 security review).
 CONFIG_ARGS=("--config" "${MERGED_CONFIG}")
 
+# Start recording before any companion process can command the aircraft.
+"$TELEMETRY_POLLER" \
+    --out "$TELEMETRY_LOG" --collisions "${SCENARIO_LOG_DIR}/collisions.log" \
+    --host "127.0.0.1" --port "$COSYS_RPC_PORT" --rate_hz 10 \
+    > "${SCENARIO_LOG_DIR}/cosys_telemetry_poller.log" 2>&1 &
+TELEMETRY_PID=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+    if [[ -s "$TELEMETRY_LOG" ]] || ! kill -0 "$TELEMETRY_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ ! -s "$TELEMETRY_LOG" ]] || ! kill -0 "$TELEMETRY_PID" 2>/dev/null; then
+    echo -e "  ${RED}ERROR: Collision poller did not start recording. See cosys_telemetry_poller.log.${NC}"
+    exit 2
+fi
+# On Linux this uses the same monotonic clock as the poller's steady_clock.
+python3 -c 'import time; print(time.monotonic_ns())' > "$COLLISION_WINDOW" || exit 2
+
 echo "  [1/7] system_monitor"
 "${BIN_DIR}/system_monitor" "${CONFIG_ARGS[@]}" \
     > "${SCENARIO_LOG_DIR}/system_monitor.log" 2>&1 &
@@ -981,26 +1025,6 @@ check_deadline() {
     fi
 }
 
-# ── Sim-side telemetry poller (Issue #607 / #612) ────────────
-# Polls simGetCollisionInfo + simGetGroundTruthKinematics at 10 Hz and
-# writes JSONL alongside the other run logs.  Complements the perception-
-# side voxel trace: `cosys_telemetry.jsonl` carries ground-truth drone pose
-# (vs SLAM estimate) and UE5 physics collision events (vs no-collision-log-
-# at-all today).
-TELEMETRY_POLLER="${BIN_DIR}/cosys_telemetry_poller"
-TELEMETRY_PID=""
-if [[ -x "$TELEMETRY_POLLER" ]]; then
-    "$TELEMETRY_POLLER" \
-        --out "${SCENARIO_LOG_DIR}/cosys_telemetry.jsonl" \
-        --collisions "${SCENARIO_LOG_DIR}/collisions.log" \
-        --host "127.0.0.1" --port "${COSYS_RPC_PORT}" --rate_hz 10 \
-        > "${SCENARIO_LOG_DIR}/cosys_telemetry_poller.log" 2>&1 &
-    TELEMETRY_PID=$!
-    echo -e "  ${CYAN}Telemetry poller launched (pid=${TELEMETRY_PID})${NC}"
-else
-    echo -e "  ${YELLOW}WARNING: ${TELEMETRY_POLLER} not built — no collision / GT-pose logs${NC}"
-fi
-
 # ── Phase 4: Fault injection ──────────────────────────────────
 check_deadline
 echo ""
@@ -1080,9 +1104,31 @@ for pid in "${COMPANION_PIDS[@]}"; do
         kill -SIGKILL "$pid" 2>/dev/null || true
     fi
 done
-# Brief flush window for any in-flight log writes (spdlog flushes on signal,
-# but the file system may not have synced yet).
+# Keep the capture running through the last companion command and give it
+# time to sample after shutdown before stopping and waiting for the writer.
+python3 -c 'import time; print(time.monotonic_ns())' >> "$COLLISION_WINDOW" || exit 2
 sleep 1
+POLLER_STATUS=0
+stop_telemetry_poller || POLLER_STATUS=$?
+
+COLLISION_STATUS=0
+COLLISION_CHECK_LOG="${SCENARIO_LOG_DIR}/cosys_collision_check.log"
+python3 "${SCRIPT_DIR}/lib_check_cosys_collisions.py" "$TELEMETRY_LOG" "$COLLISION_WINDOW" \
+    --scenario "$SCENARIO_FILE" > "$COLLISION_CHECK_LOG" 2>&1 || COLLISION_STATUS=$?
+cat "$COLLISION_CHECK_LOG"
+COLLISION_FAILED=1
+if [[ "$COLLISION_STATUS" -eq 1 ]]; then
+    COLLISION_VERDICT="Cosys collision gate: obstacle contact detected"
+elif [[ "$COLLISION_STATUS" -ne 0 ]]; then
+    COLLISION_VERDICT="Cosys collision gate: collision evidence incomplete"
+elif [[ "$POLLER_STATUS" -ne 0 ]]; then
+    COLLISION_VERDICT="Cosys collision gate: telemetry poller exited early or failed to stop cleanly"
+else
+    COLLISION_VERDICT="Cosys collision gate: no obstacle contacts"
+    COLLISION_FAILED=0
+fi
+printf '%s\n' "$COLLISION_VERDICT" >> "$COLLISION_CHECK_LOG"
+check "$COLLISION_VERDICT" "$COLLISION_FAILED"
 
 COMBINED_LOG="${SCENARIO_LOG_DIR}/combined.log"
 cat "${SCENARIO_LOG_DIR}"/*.log > "$COMBINED_LOG" 2>/dev/null || true

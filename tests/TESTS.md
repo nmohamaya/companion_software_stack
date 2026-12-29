@@ -1679,6 +1679,14 @@ is not available.
 
 ---
 
+## Cosys Collision Gate
+
+`test_lib_check_cosys_collisions.py` exercises the checker with Cosys poller
+JSONL fixtures. It covers clean flights, exact contact allowances, strikes,
+and missing or interrupted collision evidence. The shared Python CI job runs
+these tests on hosts without UE5. The GPU test procedure is in the
+[Cosys setup guide](../docs/how-to/COSYS_SETUP.md#verify-the-collision-gate-on-the-gpu-host).
+
 ## Python Orchestrator Tests (pytest)
 
 The multi-agent pipeline orchestrator (`scripts/orchestrator/`) has its own

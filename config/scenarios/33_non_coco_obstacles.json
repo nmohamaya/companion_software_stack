@@ -321,14 +321,8 @@
             "[FSM] RTL → LAND"
         ],
         "log_must_not_contain": [
-            "STUCK count 4 exceeded cap 3",
-            "collision #2 with 'TemplateCube",
-            "collision #2 with 'BP_PIPCamera",
-            "collision #2 with 'Pillar",
-            "collision #2 with 'Wall",
-            "collision #2 with 'Cube"
+            "STUCK count 4 exceeded cap 3"
         ],
-        "_comment_collisions": "Collision #1 with 'Ground' is the unavoidable startup-touch from spawning the drone at z=0 (penetration=0) — every Cosys run produces it.  We allow that one and only fail on collision #2+ (which can only happen if the drone hit a real obstacle).  Listing each obstacle name family explicitly (TemplateCube/BP_/Pillar/Wall/Cube) so a typo in one doesn't silently let collisions slip through.",
         "processes_alive": [
             "video_capture",
             "perception",
@@ -396,13 +390,6 @@
                 "pattern": "health=DEGRADED",
                 "min_matches": 0,
                 "_comment": "Inverse check: zero DEGRADED events (Cosys ground-truth VIO should stay green)."
-            },
-            {
-                "name": "Zero obstacle collisions",
-                "path": "*/collisions.log",
-                "pattern": "collision #2",
-                "min_matches": 0,
-                "_comment": "Inverse check: only the unavoidable startup ground-touch (collision #1) is allowed; any collision #2+ is a real obstacle hit."
             }
         ]
     }

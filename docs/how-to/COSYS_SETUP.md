@@ -158,6 +158,74 @@ deactivate
 
 See [INSTALL.md Section 4](INSTALL.md#4-opencv-410-optional--yolov8-detection) for details on model export.
 
+### Verify the Collision Gate on the GPU Host
+
+Run these commands from the repository root with the Blocks environment and dev
+models installed. Use a dedicated simulation session because the scenario runner
+manages the local simulator processes. Build your existing Cosys configuration
+and check that both simulator tools are present.
+
+```bash
+cmake --build build --parallel 4
+ls -l build/bin/cosys_telemetry_poller build/bin/cosys_populate_scene
+```
+
+Create two temporary scenarios that reuse the Scenario 29 backends. Both fly a
+short out-and-back route near the Blocks spawn point. The second adds a static
+obstacle above Drone0's takeoff position. The example uses the
+`Pillar_50x500` asset from Scenario 30. Import it into an editor-based Blocks
+setup with [setup_blocks_assets.sh](../../deploy/setup_blocks_assets.sh).
+
+```bash
+checks=$(mktemp -d)
+python3 - "$checks" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+scenario = json.loads(Path("config/scenarios/29_cosys_perception.json").read_text())
+scenario["scenario"].update(
+    name="cosys_collision_clear",
+    description="Short Blocks flight for collision-gate verification",
+)
+planner = scenario["config_overrides"]["mission_planner"]
+planner["waypoints"] = [
+    dict(x=x, y=0, z=5, yaw=0, speed=1.5, payload_trigger=False)
+    for x in (4, 0)
+]
+scenario["pass_criteria"] = {
+    "log_contains": ["[Planner] Mission complete", "[FSM] RTL → LAND"],
+    "processes_alive": ["comms", "mission_planner"],
+}
+(root / "clear.json").write_text(json.dumps(scenario))
+scene = root / "strike_scene.json"
+scene.write_text(json.dumps({"objects": [{
+    "name": "collision_gate_test_pillar",
+    "asset": "Pillar_50x500",
+    "x": 0, "y": 0, "z": 2.5,
+    "scale": [4, 4, 0.2],
+}]}))
+scenario["scenario"].update(name="cosys_collision_strike", scene={"file": str(scene)})
+(root / "strike.json").write_text(json.dumps(scenario))
+PY
+bash tests/run_scenario_cosys.sh "$checks/clear.json" --log-dir "$checks/runs"
+bash tests/run_scenario_cosys.sh "$checks/strike.json" --log-dir "$checks/runs" --gui
+```
+
+The clear run should pass and report `Cosys collision gate: no obstacle contacts`.
+The strike run should fail and report `Cosys collision gate: obstacle contact detected`.
+For the strike run, verify the spawn in `scene_populate.log` and the obstacle name
+in `cosys_collision_check.log`. If the asset fails to spawn or the drone misses
+it, the strike case needs another run with a collider in the takeoff path.
+Keep both run directories. They contain `run_report.txt`, `cosys_collision_check.log`,
+`cosys_telemetry.jsonl`, and `collision_window.txt`.
+
+The gate uses 10 Hz collision RPC samples from before companion startup through
+shutdown. Missing, malformed, or stalled telemetry fails the check. It allows
+the exact name `Ground` for normal Blocks contact. Add exact names for other
+expected contact surfaces under `flight_quality_gates.contact_allowlist`.
+
 ---
 
 ## Quick Start -- Cloud (AWS)

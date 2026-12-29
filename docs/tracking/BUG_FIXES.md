@@ -2000,6 +2000,20 @@ EXPECT_TRUE(signaled);  // reliably true (exits early, typically ~200ms–1.3s)
 
 ## Simulation (Gazebo SITL)
 
+### 2026-12-29 — Cosys could pass a scenario after an obstacle strike (Issue #795)
+
+The runner collected collision telemetry as an optional diagnostic. Scenario
+33 searched for the second hit against a handful of obstacle names, so a first
+strike, a different collider, or missing capture could all escape detection.
+
+The runner now starts the poller before launching the stack and verifies
+collision samples through shutdown. A strike outside the contact allowlist
+fails with `Cosys collision gate: obstacle contact detected`. Missing or
+interrupted capture fails the evidence check. The
+[Cosys setup guide](../how-to/COSYS_SETUP.md#verify-the-collision-gate-on-the-gpu-host)
+has the live regression procedure. The shared Python CI job tests the verdicts
+with telemetry fixtures.
+
 ### 2026-12-28 — Scenario faults could miss the configured IPC session (Issue #895)
 
 The scenario launchers applied their merged profile to the stack. The fault
