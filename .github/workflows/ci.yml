@@ -207,7 +207,7 @@ jobs:
         python-version: "3.12"
 
     - name: Install dependencies
-      run: pip install .[dev]
+      run: pip install .[dev] -r tools/gcs_client/requirements-qgc.txt
 
     - name: Run orchestrator tests
       run: CI_PYTHON=python bash deploy/ci_check.sh PYTHON

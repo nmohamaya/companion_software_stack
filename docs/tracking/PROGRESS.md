@@ -4450,3 +4450,12 @@ The simulated GCS interrupted a slow software-rendered run after four of five
 waypoints. Scenario 02 now sets `comms.gcs.simulated_rtl_after_s` to zero,
 letting the runner enforce its deadline. HAL tests cover the default delay,
 a configured delay, and disabled injection.
+
+## December 2026 — Ground-station telemetry
+
+### 2026-12-29 — Read-only QGroundControl telemetry (Issue #903)
+
+The optional GCS client bridge translates local Zenoh flight state to
+MAVLink heartbeat and battery messages over loopback UDP. It pauses when
+flight state goes stale or disconnects. Loopback tests exercise decoding,
+packet delivery, and link loss.

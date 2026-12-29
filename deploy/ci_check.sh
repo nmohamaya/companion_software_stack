@@ -117,7 +117,7 @@ case "${1:-}" in
     PYTHON)
         "$python" -m pytest tests/test_orchestrator/ tests/benchmark/ \
             tests/test_lib_check_contacts.py tests/test_lib_check_proximity.py \
-            tests/test_scenario_recording_shutdown.py -v --tb=short
+            tests/test_scenario_recording_shutdown.py tests/test_qgc_telemetry.py -v --tb=short
         ;;
     PR_SIZE|BOUNDARIES)
         check_base
