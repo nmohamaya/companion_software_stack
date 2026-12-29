@@ -4,6 +4,7 @@
 #include "util/restart_policy.h"
 
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -58,6 +59,35 @@ TEST(RestartPolicy, BackoffFirstAttemptEqualsInitial) {
     RestartPolicy policy;
     policy.initial_backoff_ms = 1234;
     EXPECT_EQ(policy.backoff_ms(0), 1234);
+}
+
+TEST(RestartPolicy, BackoffCapsFirstAttempt) {
+    RestartPolicy policy;
+    policy.initial_backoff_ms = 60000;
+    policy.max_backoff_ms     = 30000;
+
+    EXPECT_EQ(policy.backoff_ms(0), 30000u);
+    EXPECT_EQ(policy.backoff_ms(1), 30000u);
+}
+
+TEST(RestartPolicy, BackoffSaturatesBeforeOverflow) {
+    RestartPolicy policy;
+    policy.initial_backoff_ms = 3'000'000'000u;
+    policy.max_backoff_ms     = std::numeric_limits<uint32_t>::max();
+
+    EXPECT_EQ(policy.backoff_ms(0), policy.initial_backoff_ms);
+    EXPECT_EQ(policy.backoff_ms(1), policy.max_backoff_ms);
+    EXPECT_EQ(policy.backoff_ms(std::numeric_limits<uint32_t>::max()), policy.max_backoff_ms);
+}
+
+TEST(RestartPolicy, ZeroBackoffRemainsZero) {
+    RestartPolicy policy;
+    policy.initial_backoff_ms = 0;
+    EXPECT_EQ(policy.backoff_ms(std::numeric_limits<uint32_t>::max()), 0u);
+
+    policy.initial_backoff_ms = 500;
+    policy.max_backoff_ms     = 0;
+    EXPECT_EQ(policy.backoff_ms(0), 0u);
 }
 
 // ═══════════════════════════════════════════════════════════

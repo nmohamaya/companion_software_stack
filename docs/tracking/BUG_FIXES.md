@@ -1862,6 +1862,15 @@ ordinary mission pause can resume.
 
 ## System Monitor (Process 7)
 
+### 2026-12-29 — Restart delays could exceed the configured cap (Issue #879)
+
+The supervisor applied the cap only after doubling the delay. A configured
+first delay of 60 seconds with a 30-second cap still waited 60 seconds.
+Doubling in a 32-bit value could also wrap before applying the cap.
+The restart policy now clamps the initial delay and doubles in a wider
+type. The supervisor warns at configuration load if the initial delay
+exceeds the cap. Tests cover the first attempt, overflow, and zero delay.
+
 ### 2026-12-28 — Thread health could report a stalled worker as healthy (Issue #870)
 
 The health publisher attached a fresh timestamp to flags from the watchdog's

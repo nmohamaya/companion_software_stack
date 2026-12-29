@@ -97,6 +97,10 @@ int main(int argc, char* argv[]) {
         if (proc_section.is_object() && !proc_section.empty()) {
             for (auto& [name, block] : proc_section.items()) {
                 auto pc = drone::util::ProcessConfig::from_json(name, block);
+                if (pc.policy.initial_backoff_ms > pc.policy.max_backoff_ms) {
+                    DRONE_LOG_WARN("[Supervisor] {} restart backoff {} ms exceeds the cap of {} ms",
+                                   name, pc.policy.initial_backoff_ms, pc.policy.max_backoff_ms);
+                }
                 // Resolve binary path: if not absolute, prefix with bin_dir
                 if (pc.binary.empty() || pc.binary[0] != '/') {
                     pc.binary = bin_dir + "/" + (pc.binary.empty() ? name : pc.binary);

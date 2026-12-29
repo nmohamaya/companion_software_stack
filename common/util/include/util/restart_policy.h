@@ -13,7 +13,7 @@
 //   - thermal_gate      — defer restart when thermal_zone >= this value
 //
 // Backoff formula:
-//   delay = min(initial_backoff_ms * 2^(attempt - 1), max_backoff_ms)
+//   delay = min(initial_backoff_ms * 2^attempt, max_backoff_ms)
 //
 // Thermal gate values:
 //   0 = always block (restarts never proceed — effectively disabled)
@@ -67,11 +67,12 @@ struct RestartPolicy {
     /// Compute backoff delay in milliseconds for a given attempt number.
     /// attempt is 0-based (first restart = attempt 0).
     [[nodiscard]] uint32_t backoff_ms(uint32_t attempt) const {
-        uint32_t delay = initial_backoff_ms;
+        uint64_t delay = std::min(initial_backoff_ms, max_backoff_ms);
+        if (delay == 0) return 0;
         for (uint32_t i = 0; i < attempt && delay < max_backoff_ms; ++i) {
-            delay = std::min(delay * 2, max_backoff_ms);
+            delay = std::min(delay * 2, uint64_t{max_backoff_ms});
         }
-        return delay;
+        return static_cast<uint32_t>(delay);
     }
 
     /// Check if restart should be blocked due to thermal conditions.
