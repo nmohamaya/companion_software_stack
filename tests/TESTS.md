@@ -107,7 +107,7 @@ bash deploy/build.sh --test-filter watchdog
 | [P7 — System Monitor](#p7--system-monitor) | 2 | 53 | CPU/memory/thermal monitoring, ISysInfo abstraction, ProcessManager supervisor |
 | [Watchdog — Thread Heartbeat](#watchdog--thread-heartbeat) | 1 | 25 | ThreadHeartbeatRegistry, ScopedHeartbeat, ThreadWatchdog |
 | [Watchdog — Thread Health Publisher](#watchdog--thread-health-publisher) | 1 | 16 | ThreadHealth structs and sampled heartbeat classification |
-| [Watchdog — Restart Policy](#watchdog--restart-policy) | 1 | 17 | RestartPolicy backoff/thermal, StackStatus, ProcessConfig from_json |
+| [Watchdog — Restart Policy](#watchdog--restart-policy) | 1 | 22 | RestartPolicy backoff/thermal, StackStatus, ProcessConfig from_json |
 | [Watchdog — Process Graph](#watchdog--process-graph) | 1 | 27 | Dual-edge dependency graph, topo sort, cascade targets, cycle detection |
 | [Utility](#utility) | 6 | 165 | Config, Result<T,E>, config validator, per-class config, JSON log sink, latency tracker |
 | [P3 — SLAM / VIO](#p3--slam--vio) | 3 | 49 | Feature extractor, stereo matcher, IMU pre-integrator, VIO backend (covariance quality) |
@@ -1123,7 +1123,7 @@ without needing a real Zenoh backend.
 
 ## Watchdog — Restart Policy
 
-### test_restart_policy.cpp — 17 tests
+### test_restart_policy.cpp — 22 tests
 
 **What it tests:** Phase 4 of the Process & Thread Watchdog (Epic #88,
 Issue #92).  Three components:
@@ -1141,6 +1141,9 @@ Issue #92).  Three components:
 | | `BackoffCapsAtMax` | Backoff at attempt 20 capped at `max_backoff_ms` | Catches unbounded backoff overflow |
 | | `BackoffWithLargeInitial` | 10000ms initial → caps at 30000ms correctly | Edge case for large starting values |
 | | `BackoffFirstAttemptEqualsInitial` | Attempt 0 returns `initial_backoff_ms` | Validates off-by-one in shift |
+| | `BackoffCapsFirstAttempt` | Initial delay above the cap starts at the cap | Covers the first restart |
+| | `BackoffSaturatesBeforeOverflow` | Doubling near the unsigned limit reaches the cap | Covers overflow and large attempt counts |
+| | `ZeroBackoffRemainsZero` | Zero initial delay or cap yields zero delay | Covers zero-delay policies |
 | | `ThermalGateBlocksAtThreshold` | `thermal_gate=3`, zone=3 → blocked | Boundary condition: "at threshold means blocked" |
 | | `ThermalGateZeroAlwaysBlocks` | `thermal_gate=0`, zone=0 → blocked | Ensures gate=0 means "always block" |
 | | `ThermalGateFourNeverBlocks` | `thermal_gate=4`, zone=3 → not blocked | Gate=4 means "never block" (max zone is 3) |
