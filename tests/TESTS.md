@@ -1679,6 +1679,13 @@ is not available.
 
 ---
 
+## Read-only QGroundControl Telemetry
+
+`test_qgc_telemetry.py` checks the FC state layout, source freshness and
+MAVLink messages. It runs the bridge against a loopback Zenoh router and UDP
+receiver to verify forwarding and disconnection. The C++ contract tests
+guard the field offsets used by the decoder.
+
 ## Python Orchestrator Tests (pytest)
 
 The multi-agent pipeline orchestrator (`scripts/orchestrator/`) has its own

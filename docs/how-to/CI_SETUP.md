@@ -369,7 +369,8 @@ and changed-line coverage. `--help` shows the available tags.
 Set `CI_BUILD_ROOT` to override the default `build-ci` directory and
 `CI_JOBS` to control parallelism. `CI_BASE` defaults to the locally available
 `origin/main` reference. Set `CI_PYTHON` to a Python 3.12 interpreter with
-the `.[dev]` dependencies installed if you use a virtual environment.
+the same dependencies as the hosted Python job if you use a virtual environment.
+Install them with `python -m pip install '.[dev]' -r tools/gcs_client/requirements-qgc.txt`.
 Generated evidence stays under `evidence/`.
 
 GitHub configures the TSan host with `vm.mmap_rnd_bits=28`. Where necessary,

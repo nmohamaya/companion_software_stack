@@ -39,6 +39,13 @@ using drone::ipc::topics::TRAJECTORY_CMD;
 using drone::ipc::topics::VIDEO_MISSION_CAM;
 using drone::ipc::topics::VIDEO_STEREO_CAM;
 
+using drone::ipc::FCState;
+static_assert(offsetof(FCState, timestamp_ns) == 0 && offsetof(FCState, battery_voltage) == 48 &&
+                  offsetof(FCState, battery_remaining) == 52 &&
+                  offsetof(FCState, flight_mode) == 56 && offsetof(FCState, armed) == 57 &&
+                  offsetof(FCState, connected) == 58,
+              "Update the FCState decoder in tools/gcs_client/qgc_telemetry.py");
+
 struct Binding {
     const char* topic;
     const char* struct_name;
